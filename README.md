@@ -259,10 +259,50 @@ async function generateQuiz(pointMap) {
 - `cc1ed73`: Ticket 2 (Gemini API 프록시 라우트 구현)
 - `5d1d2e4`: API 문서화
 - `dcd64e6`: Ticket 3-vanilla (Workers 프록시 API 통합 완료)
+- `63651ae`: Ticket 4 (Result View 안정화 + Sticky Controls + Mindmap Accordion)
+
+## Ticket 4 구현 내용 (63651ae)
+
+### 🎯 구현된 주요 기능
+1. **Sticky Controls at Result Page Top**
+   - summaryLevel: brief / standard / detail
+   - displayMode: summary / structure / mindmap
+   - 스크롤 시에도 상단 고정 유지
+
+2. **Request Race Prevention**
+   - requestId로 요청 경쟁 방지
+   - 분석 중 Home/Back 이동 시 늦은 응답 무시
+   - processing view의 이중 가드 (`requestId` + `getCurrentView()`)
+
+3. **DisplayMode별 렌더링**
+   - **summary**: simple/detailed/technical 요약 (summaryLevel 기반)
+   - **structure**: mainTopic + subTopics 구조화 표시
+   - **mindmap**: pointMap 아코디언 UI (펼침/접힘)
+
+4. **Mindmap Accordion UI**
+   - concept 클릭 → 정의/관련개념 펼침
+   - importance 뱃지 (high=빨강, medium=노랑, low=초록)
+   - relatedConcepts 태그 표시
+
+5. **Null-Safe Data Defense**
+   - matrixData null → input으로 복귀 + 안내문
+   - 각 섹션 빈 데이터 → '데이터가 없습니다' 메시지
+   - normalizeImportance() → 이상한 값은 'medium' 기본값
+
+### ✅ 브라우저 테스트 5개 시나리오 결과
+1. ✅ 정상 분석 → Result 토글 모두 동작
+2. ✅ 분석 중 홈 이동 → Result로 튀지 않음
+3. ✅ pointMap 빈 배열 응답 → 화면 깨지지 않음
+4. ✅ importance 값 이상 → 기본 처리 확인
+5. ✅ 콘솔 에러 0
+
+### 📊 변경 통계
+- **파일**: `public/static/app.js`
+- **변경량**: 292 insertions(+), 65 deletions(-)
 
 ## 다음 단계
-- [x] 프론트엔드에서 API 호출 통합
-- [ ] Result View 안정화 및 요약 모드 UI 개선
+- [x] 프론트엔드에서 API 호출 통합 (Ticket 3 완료)
+- [x] Result View 안정화 및 요약 모드 UI 개선 (Ticket 4 완료)
 - [ ] Cloudflare Pages 배포
 
 ## 문의
