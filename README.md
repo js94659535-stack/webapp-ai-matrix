@@ -238,15 +238,31 @@ async function generateQuiz(pointMap) {
 - **API Matrix**: https://webapp.pages.dev/api/matrix
 - **API Quiz**: https://webapp.pages.dev/api/quiz
 
+## 프론트엔드 기능
+
+### 완전한 학습 플로우
+1. **입력 단계**: 텍스트/음성 혼합 입력
+2. **분석 단계**: AI가 학습 자료 분석 (요약, 구조, 개념맵)
+3. **결과 단계**: 3가지 요약 수준 표시 + 개념맵 시각화
+4. **퀴즈 단계**: AI 생성 퀴즈 풀이 + 자동 채점
+
+### 구현 완료 기능
+- ✅ Workers 프록시 API 완전 통합
+- ✅ /api/matrix 호출 및 결과 렌더링
+- ✅ /api/quiz 호출 및 퀴즈 UI
+- ✅ 퀴즈 채점 시스템 (정답률 % 표시)
+- ✅ 에러 처리 및 사용자 피드백
+
 ## Git Commits
 - `f7d3115`: Initial commit (Hono 프로젝트 생성)
 - `344883a`: Phase A (5개 화면 + 내비게이션 + STT)
 - `cc1ed73`: Ticket 2 (Gemini API 프록시 라우트 구현)
+- `5d1d2e4`: API 문서화
+- `dcd64e6`: Ticket 3-vanilla (Workers 프록시 API 통합 완료)
 
 ## 다음 단계
-- [ ] 프론트엔드에서 API 호출 통합
-- [ ] 요약 모드 UI 구현
-- [ ] 퀴즈 자동 생성 및 평가 시스템 구현
+- [x] 프론트엔드에서 API 호출 통합
+- [ ] Result View 안정화 및 요약 모드 UI 개선
 - [ ] Cloudflare Pages 배포
 
 ## 문의
