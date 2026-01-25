@@ -1,4 +1,15 @@
 // ============================================
+// Global State
+// ============================================
+let appState = {
+  inputText: '',
+  matrixData: null,
+  quizData: null,
+  currentQuizIndex: 0,
+  quizAnswers: []
+};
+
+// ============================================
 // Navigation Stack Manager (불변조건 2)
 // ============================================
 class NavigationManager {
@@ -195,6 +206,55 @@ class STTManager {
 }
 
 // ============================================
+// API Helper Functions
+// ============================================
+async function callMatrixAPI(text) {
+  try {
+    const response = await fetch('/api/matrix', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ text })
+    });
+
+    const result = await response.json();
+    
+    if (!result.ok) {
+      throw new Error(result.error.message || 'Matrix API 호출 실패');
+    }
+
+    return result.data;
+  } catch (error) {
+    console.error('Matrix API Error:', error);
+    throw error;
+  }
+}
+
+async function callQuizAPI(pointMap) {
+  try {
+    const response = await fetch('/api/quiz', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ pointMap })
+    });
+
+    const result = await response.json();
+    
+    if (!result.ok) {
+      throw new Error(result.error.message || 'Quiz API 호출 실패');
+    }
+
+    return result.data;
+  } catch (error) {
+    console.error('Quiz API Error:', error);
+    throw error;
+  }
+}
+
+// ============================================
 // Views Definition
 // ============================================
 const views = {
@@ -203,10 +263,10 @@ const views = {
     render: () => `
       <div class="bg-white rounded-lg shadow-lg p-8 max-w-2xl mx-auto">
         <h1 class="text-4xl font-bold text-center text-gray-800 mb-6">
-          <i class="fas fa-microphone text-blue-500"></i> 음성 입력 앱
+          <i class="fas fa-microphone text-blue-500"></i> 음성 입력 학습 앱
         </h1>
         <p class="text-gray-600 text-center mb-8">
-          음성과 텍스트를 혼합하여 입력하고 처리할 수 있습니다.
+          음성과 텍스트를 혼합하여 입력하고, AI가 학습 자료를 분석하여 퀴즈를 생성합니다.
         </p>
         <button id="btn-start" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
           시작하기 <i class="fas fa-arrow-right ml-2"></i>
@@ -225,18 +285,18 @@ const views = {
     render: () => `
       <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto">
         <h2 class="text-3xl font-bold text-gray-800 mb-6">
-          <i class="fas fa-edit"></i> 텍스트 입력
+          <i class="fas fa-edit"></i> 학습 자료 입력
         </h2>
         
         <div class="mb-4">
           <label class="block text-gray-700 font-bold mb-2">
-            텍스트 입력 (타이핑 또는 음성)
+            학습할 내용을 입력하세요 (타이핑 또는 음성)
           </label>
           <textarea 
             id="input-text" 
             class="w-full h-64 p-4 border-2 border-gray-300 rounded-lg focus:border-blue-500 focus:outline-none"
-            placeholder="여기에 타이핑하거나 음성 녹음 버튼을 눌러주세요..."
-          ></textarea>
+            placeholder="예시: 인공지능은 컴퓨터가 인간처럼 생각하고 학습할 수 있도록 하는 기술입니다..."
+          >${appState.inputText}</textarea>
           <div id="stt-status" class="text-sm text-gray-500 mt-2 min-h-6"></div>
         </div>
 
@@ -249,12 +309,12 @@ const views = {
           </button>
         </div>
 
-        <button id="btn-next" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
-          다음 단계 <i class="fas fa-arrow-right ml-2"></i>
+        <button id="btn-analyze" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
+          AI 분석 시작 <i class="fas fa-brain ml-2"></i>
         </button>
 
         <div class="mt-6 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
-          <h3 class="font-bold text-yellow-800 mb-2"><i class="fas fa-info-circle"></i> 테스트 가이드</h3>
+          <h3 class="font-bold text-yellow-800 mb-2"><i class="fas fa-info-circle"></i> STT 테스트 가이드</h3>
           <ul class="text-sm text-yellow-700 space-y-1">
             <li>• T1: 먼저 "인공지능은 "을 타이핑 → 녹음 버튼 → "머신러닝입니다" 말하기</li>
             <li>• T2: 문장 중간에 커서 놓고 녹음 → 그 위치에 삽입되는지 확인</li>
@@ -267,7 +327,7 @@ const views = {
       const textarea = document.getElementById('input-text');
       const btnRecord = document.getElementById('btn-record');
       const btnStop = document.getElementById('btn-stop');
-      const btnNext = document.getElementById('btn-next');
+      const btnAnalyze = document.getElementById('btn-analyze');
       const statusDiv = document.getElementById('stt-status');
 
       // STT 초기화
@@ -297,15 +357,15 @@ const views = {
         statusDiv.textContent = '';
       });
 
-      btnNext.addEventListener('click', () => {
+      btnAnalyze.addEventListener('click', () => {
         const text = textarea.value.trim();
         if (!text) {
           alert('텍스트를 입력해주세요!');
           return;
         }
         
-        // 텍스트를 localStorage에 저장
-        localStorage.setItem('inputText', text);
+        // 텍스트를 전역 상태에 저장
+        appState.inputText = text;
         navManager.navTo('processing');
       });
     }
@@ -318,144 +378,447 @@ const views = {
         <div class="mb-8">
           <i class="fas fa-spinner fa-spin text-6xl text-blue-500"></i>
         </div>
-        <h2 class="text-3xl font-bold text-gray-800 mb-4">처리 중...</h2>
-        <p class="text-gray-600 mb-8">입력된 텍스트를 분석하고 있습니다.</p>
+        <h2 class="text-3xl font-bold text-gray-800 mb-4">AI 분석 중...</h2>
+        <p class="text-gray-600 mb-8" id="processing-status">입력된 텍스트를 분석하고 있습니다.</p>
         <div id="processing-progress" class="w-full bg-gray-200 rounded-full h-4">
-          <div class="bg-blue-500 h-4 rounded-full transition-all duration-300" style="width: 0%"></div>
+          <div class="bg-blue-500 h-4 rounded-full transition-all duration-500" style="width: 0%"></div>
         </div>
       </div>
     `,
-    init: () => {
+    init: async () => {
       const progressBar = document.querySelector('#processing-progress > div');
-      let progress = 0;
+      const statusText = document.getElementById('processing-status');
       
-      const interval = setInterval(() => {
-        progress += 10;
-        progressBar.style.width = `${progress}%`;
+      // 프로그레스 바 애니메이션 시작
+      progressBar.style.width = '30%';
+      
+      try {
+        statusText.textContent = 'Gemini AI가 학습 자료를 분석하고 있습니다...';
         
-        if (progress >= 100) {
-          clearInterval(interval);
-          setTimeout(() => {
-            const inputText = localStorage.getItem('inputText') || '';
-            // 간단한 처리: 단어 수 세기
-            const wordCount = inputText.split(/\s+/).length;
-            localStorage.setItem('result', JSON.stringify({
-              originalText: inputText,
-              wordCount: wordCount,
-              charCount: inputText.length
-            }));
-            navManager.navTo('result');
-          }, 500);
-        }
-      }, 300);
+        // POST /api/matrix 호출
+        const matrixData = await callMatrixAPI(appState.inputText);
+        
+        // 전역 상태에 저장
+        appState.matrixData = matrixData;
+        
+        progressBar.style.width = '100%';
+        statusText.textContent = '분석 완료!';
+        
+        console.log('Matrix Data:', matrixData);
+        
+        // 결과 페이지로 이동
+        setTimeout(() => {
+          navManager.navTo('result');
+        }, 500);
+        
+      } catch (error) {
+        progressBar.style.width = '100%';
+        progressBar.style.backgroundColor = '#ef4444';
+        statusText.textContent = `분석 실패: ${error.message}`;
+        
+        setTimeout(() => {
+          alert(`AI 분석에 실패했습니다.\n\n오류: ${error.message}\n\n다시 시도해주세요.`);
+          navManager.navBack();
+        }, 2000);
+      }
     }
   },
 
   result: {
     title: 'Result',
     render: () => {
-      const resultData = JSON.parse(localStorage.getItem('result') || '{}');
+      const data = appState.matrixData;
+      
+      if (!data) {
+        return `
+          <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
+            <i class="fas fa-exclamation-triangle text-6xl text-yellow-500 mb-4"></i>
+            <h2 class="text-2xl font-bold text-gray-800 mb-4">데이터가 없습니다</h2>
+            <p class="text-gray-600 mb-6">먼저 학습 자료를 입력하고 분석해주세요.</p>
+            <button id="btn-go-input" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
+              입력 화면으로 <i class="fas fa-arrow-right ml-2"></i>
+            </button>
+          </div>
+        `;
+      }
+
+      const { summary, structure, pointMap } = data;
+      
       return `
-        <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto">
+        <div class="bg-white rounded-lg shadow-lg p-8 max-w-6xl mx-auto">
           <h2 class="text-3xl font-bold text-gray-800 mb-6">
-            <i class="fas fa-check-circle text-green-500"></i> 처리 결과
+            <i class="fas fa-check-circle text-green-500"></i> AI 분석 결과
           </h2>
           
-          <div class="mb-6">
-            <h3 class="text-xl font-bold text-gray-700 mb-2">원본 텍스트</h3>
-            <div class="p-4 bg-gray-100 rounded-lg">
-              ${resultData.originalText || ''}
+          <!-- 요약 섹션 -->
+          <div class="mb-8">
+            <h3 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
+              <i class="fas fa-file-alt text-blue-500 mr-2"></i> 요약
+            </h3>
+            
+            <div class="space-y-4">
+              <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
+                <h4 class="font-bold text-green-800 mb-2">간단 요약 (Simple)</h4>
+                <p class="text-gray-700">${summary.simple || '요약 없음'}</p>
+              </div>
+              
+              <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
+                <h4 class="font-bold text-blue-800 mb-2">상세 요약 (Detailed)</h4>
+                <p class="text-gray-700">${summary.detailed || '요약 없음'}</p>
+              </div>
+              
+              <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
+                <h4 class="font-bold text-purple-800 mb-2">전문 요약 (Technical)</h4>
+                <p class="text-gray-700">${summary.technical || '요약 없음'}</p>
+              </div>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 gap-4 mb-6">
-            <div class="p-4 bg-blue-50 rounded-lg">
-              <div class="text-3xl font-bold text-blue-600">${resultData.wordCount || 0}</div>
-              <div class="text-gray-600">단어 수</div>
-            </div>
-            <div class="p-4 bg-green-50 rounded-lg">
-              <div class="text-3xl font-bold text-green-600">${resultData.charCount || 0}</div>
-              <div class="text-gray-600">글자 수</div>
+          <!-- 구조 섹션 -->
+          <div class="mb-8">
+            <h3 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
+              <i class="fas fa-sitemap text-indigo-500 mr-2"></i> 구조
+            </h3>
+            
+            <div class="p-6 bg-indigo-50 rounded-lg">
+              <div class="mb-4">
+                <span class="font-bold text-indigo-900">주제:</span>
+                <span class="text-gray-700 ml-2">${structure.mainTopic || '주제 없음'}</span>
+              </div>
+              
+              <div>
+                <span class="font-bold text-indigo-900">하위 주제:</span>
+                <ul class="list-disc list-inside ml-4 mt-2 space-y-1">
+                  ${structure.subTopics && structure.subTopics.length > 0 
+                    ? structure.subTopics.map(topic => `<li class="text-gray-700">${topic}</li>`).join('') 
+                    : '<li class="text-gray-500">하위 주제 없음</li>'}
+                </ul>
+              </div>
             </div>
           </div>
 
-          <button id="btn-quiz" class="w-full bg-purple-500 hover:bg-purple-600 text-white font-bold py-4 px-6 rounded-lg text-xl mb-4">
-            퀴즈 풀기 <i class="fas fa-question-circle ml-2"></i>
-          </button>
+          <!-- 개념 맵 섹션 -->
+          <div class="mb-8">
+            <h3 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
+              <i class="fas fa-project-diagram text-orange-500 mr-2"></i> 개념 맵 (${pointMap ? pointMap.length : 0}개)
+            </h3>
+            
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              ${pointMap && pointMap.length > 0 
+                ? pointMap.map((point, index) => `
+                  <div class="p-4 border-2 border-gray-200 rounded-lg hover:border-orange-400 transition">
+                    <div class="flex items-center justify-between mb-2">
+                      <h4 class="font-bold text-gray-800">${point.concept}</h4>
+                      <span class="px-2 py-1 text-xs font-bold rounded ${
+                        point.importance === 'high' ? 'bg-red-100 text-red-700' :
+                        point.importance === 'medium' ? 'bg-yellow-100 text-yellow-700' :
+                        'bg-green-100 text-green-700'
+                      }">
+                        ${point.importance === 'high' ? '높음' : point.importance === 'medium' ? '중간' : '낮음'}
+                      </span>
+                    </div>
+                    <p class="text-sm text-gray-600 mb-3">${point.definition}</p>
+                    ${point.relatedConcepts && point.relatedConcepts.length > 0 ? `
+                      <div class="text-xs text-gray-500">
+                        <span class="font-semibold">관련 개념:</span> ${point.relatedConcepts.join(', ')}
+                      </div>
+                    ` : ''}
+                  </div>
+                `).join('') 
+                : '<p class="text-gray-500 col-span-2">개념 맵이 없습니다.</p>'}
+            </div>
+          </div>
 
-          <button id="btn-restart" class="w-full bg-gray-500 hover:bg-gray-600 text-white font-bold py-3 px-6 rounded-lg">
-            처음부터 다시 <i class="fas fa-redo ml-2"></i>
-          </button>
+          <!-- 액션 버튼 -->
+          <div class="space-y-3">
+            <button id="btn-generate-quiz" class="w-full bg-purple-500 hover:bg-purple-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
+              퀴즈 생성하기 <i class="fas fa-question-circle ml-2"></i>
+            </button>
+
+            <button id="btn-restart" class="w-full bg-gray-500 hover:bg-gray-600 text-white font-bold py-3 px-6 rounded-lg">
+              처음부터 다시 <i class="fas fa-redo ml-2"></i>
+            </button>
+          </div>
         </div>
       `;
     },
     init: () => {
-      document.getElementById('btn-quiz').addEventListener('click', () => {
-        navManager.navTo('quiz');
-      });
+      const btnGoInput = document.getElementById('btn-go-input');
+      if (btnGoInput) {
+        btnGoInput.addEventListener('click', () => {
+          navManager.navTo('input');
+        });
+        return;
+      }
+
+      const btnGenerateQuiz = document.getElementById('btn-generate-quiz');
+      const btnRestart = document.getElementById('btn-restart');
       
-      document.getElementById('btn-restart').addEventListener('click', () => {
-        localStorage.clear();
-        navManager.navHome();
-      });
+      if (btnGenerateQuiz) {
+        btnGenerateQuiz.addEventListener('click', async () => {
+          // 퀴즈 생성 중 표시
+          btnGenerateQuiz.disabled = true;
+          btnGenerateQuiz.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> 퀴즈 생성 중...';
+          
+          try {
+            const pointMap = appState.matrixData.pointMap;
+            const quizData = await callQuizAPI(pointMap);
+            
+            appState.quizData = quizData;
+            appState.currentQuizIndex = 0;
+            appState.quizAnswers = [];
+            
+            console.log('Quiz Data:', quizData);
+            
+            navManager.navTo('quiz');
+          } catch (error) {
+            alert(`퀴즈 생성에 실패했습니다.\n\n오류: ${error.message}\n\n다시 시도해주세요.`);
+            btnGenerateQuiz.disabled = false;
+            btnGenerateQuiz.innerHTML = '퀴즈 생성하기 <i class="fas fa-question-circle ml-2"></i>';
+          }
+        });
+      }
+      
+      if (btnRestart) {
+        btnRestart.addEventListener('click', () => {
+          appState = {
+            inputText: '',
+            matrixData: null,
+            quizData: null,
+            currentQuizIndex: 0,
+            quizAnswers: []
+          };
+          navManager.navHome();
+        });
+      }
     }
   },
 
   quiz: {
     title: 'Quiz',
-    render: () => `
-      <div class="bg-white rounded-lg shadow-lg p-8 max-w-2xl mx-auto">
-        <h2 class="text-3xl font-bold text-gray-800 mb-6">
-          <i class="fas fa-question-circle text-purple-500"></i> 간단한 퀴즈
-        </h2>
+    render: () => {
+      const quizData = appState.quizData;
+      
+      if (!quizData || !quizData.quizzes || quizData.quizzes.length === 0) {
+        return `
+          <div class="bg-white rounded-lg shadow-lg p-8 max-w-2xl mx-auto text-center">
+            <i class="fas fa-exclamation-triangle text-6xl text-yellow-500 mb-4"></i>
+            <h2 class="text-2xl font-bold text-gray-800 mb-4">퀴즈가 없습니다</h2>
+            <p class="text-gray-600 mb-6">먼저 결과 페이지에서 퀴즈를 생성해주세요.</p>
+            <button id="btn-go-result" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
+              결과 페이지로 <i class="fas fa-arrow-right ml-2"></i>
+            </button>
+          </div>
+        `;
+      }
+
+      const quizzes = quizData.quizzes;
+      const currentIndex = appState.currentQuizIndex;
+      const totalQuizzes = quizzes.length;
+      
+      // 퀴즈가 모두 끝났으면 결과 표시
+      if (currentIndex >= totalQuizzes) {
+        const correctCount = appState.quizAnswers.filter(a => a.isCorrect).length;
+        const percentage = Math.round((correctCount / totalQuizzes) * 100);
         
-        <div class="mb-6">
-          <p class="text-xl text-gray-700 mb-4">음성 입력과 텍스트 입력을 혼합할 때, 기존 텍스트는 어떻게 되나요?</p>
+        return `
+          <div class="bg-white rounded-lg shadow-lg p-8 max-w-3xl mx-auto">
+            <h2 class="text-3xl font-bold text-gray-800 mb-6 text-center">
+              <i class="fas fa-trophy text-yellow-500"></i> 퀴즈 완료!
+            </h2>
+            
+            <div class="text-center mb-8">
+              <div class="text-6xl font-bold ${percentage >= 80 ? 'text-green-500' : percentage >= 60 ? 'text-yellow-500' : 'text-red-500'} mb-4">
+                ${percentage}%
+              </div>
+              <p class="text-xl text-gray-700">
+                ${totalQuizzes}개 중 ${correctCount}개 정답
+              </p>
+            </div>
+
+            <div class="mb-6">
+              <h3 class="text-xl font-bold text-gray-700 mb-4">상세 결과</h3>
+              <div class="space-y-3">
+                ${appState.quizAnswers.map((answer, idx) => `
+                  <div class="p-4 border-2 ${answer.isCorrect ? 'border-green-300 bg-green-50' : 'border-red-300 bg-red-50'} rounded-lg">
+                    <div class="flex items-center justify-between mb-2">
+                      <span class="font-bold text-gray-800">문제 ${idx + 1}</span>
+                      <span class="${answer.isCorrect ? 'text-green-600' : 'text-red-600'} font-bold">
+                        ${answer.isCorrect ? '✓ 정답' : '✗ 오답'}
+                      </span>
+                    </div>
+                    <p class="text-sm text-gray-600">${quizzes[idx].question}</p>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+
+            <div class="space-y-3">
+              <button id="btn-back-result" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
+                결과 페이지로 <i class="fas fa-arrow-left ml-2"></i>
+              </button>
+              
+              <button id="btn-retry-quiz" class="w-full bg-purple-500 hover:bg-purple-600 text-white font-bold py-3 px-6 rounded-lg">
+                퀴즈 다시 풀기 <i class="fas fa-redo ml-2"></i>
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      const quiz = quizzes[currentIndex];
+      
+      return `
+        <div class="bg-white rounded-lg shadow-lg p-8 max-w-3xl mx-auto">
+          <div class="flex justify-between items-center mb-6">
+            <h2 class="text-3xl font-bold text-gray-800">
+              <i class="fas fa-question-circle text-purple-500"></i> 퀴즈
+            </h2>
+            <span class="text-lg text-gray-600 font-semibold">
+              ${currentIndex + 1} / ${totalQuizzes}
+            </span>
+          </div>
           
-          <div class="space-y-3">
-            <button class="quiz-option w-full text-left p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50" data-answer="wrong">
-              A. 덮어쓰기 된다
+          <div class="mb-6">
+            <p class="text-xl text-gray-700 mb-6">${quiz.question}</p>
+            
+            <div class="space-y-3" id="quiz-options">
+              ${quiz.options.map((option, idx) => `
+                <button class="quiz-option w-full text-left p-4 border-2 border-gray-300 rounded-lg hover:border-purple-500 hover:bg-purple-50 transition" data-index="${idx}">
+                  ${String.fromCharCode(65 + idx)}. ${option}
+                </button>
+              `).join('')}
+            </div>
+          </div>
+
+          <div id="quiz-feedback" class="hidden mb-6"></div>
+          
+          <div class="flex gap-3">
+            <button id="btn-prev-quiz" class="flex-1 bg-gray-400 hover:bg-gray-500 text-white font-bold py-3 px-6 rounded-lg" ${currentIndex === 0 ? 'disabled' : ''}>
+              <i class="fas fa-arrow-left mr-2"></i> 이전
             </button>
-            <button class="quiz-option w-full text-left p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50" data-answer="correct">
-              B. 커서 위치에 삽입된다
-            </button>
-            <button class="quiz-option w-full text-left p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50" data-answer="wrong">
-              C. 텍스트가 삭제된다
+            <button id="btn-next-quiz" class="flex-1 bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg" disabled>
+              다음 <i class="fas fa-arrow-right ml-2"></i>
             </button>
           </div>
         </div>
-
-        <div id="quiz-result" class="hidden p-4 rounded-lg mb-4"></div>
-        
-        <button id="btn-back-result" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
-          결과 화면으로 <i class="fas fa-arrow-right ml-2"></i>
-        </button>
-      </div>
-    `,
+      `;
+    },
     init: () => {
-      const options = document.querySelectorAll('.quiz-option');
-      const resultDiv = document.getElementById('quiz-result');
+      const btnGoResult = document.getElementById('btn-go-result');
+      if (btnGoResult) {
+        btnGoResult.addEventListener('click', () => {
+          navManager.navTo('result');
+        });
+        return;
+      }
+
+      const btnBackResult = document.getElementById('btn-back-result');
+      const btnRetryQuiz = document.getElementById('btn-retry-quiz');
       
-      options.forEach(option => {
+      if (btnBackResult) {
+        btnBackResult.addEventListener('click', () => {
+          navManager.navTo('result');
+        });
+      }
+      
+      if (btnRetryQuiz) {
+        btnRetryQuiz.addEventListener('click', () => {
+          appState.currentQuizIndex = 0;
+          appState.quizAnswers = [];
+          navManager.render();
+        });
+        return;
+      }
+
+      // 퀴즈 진행 중인 경우
+      const quizOptions = document.querySelectorAll('.quiz-option');
+      const btnNextQuiz = document.getElementById('btn-next-quiz');
+      const btnPrevQuiz = document.getElementById('btn-prev-quiz');
+      const feedbackDiv = document.getElementById('quiz-feedback');
+      
+      const quiz = appState.quizData.quizzes[appState.currentQuizIndex];
+      let selectedAnswer = null;
+
+      quizOptions.forEach(option => {
         option.addEventListener('click', () => {
-          const isCorrect = option.dataset.answer === 'correct';
+          const answerIndex = parseInt(option.dataset.index);
+          selectedAnswer = answerIndex;
           
-          resultDiv.classList.remove('hidden');
+          // 모든 옵션 초기화
+          quizOptions.forEach(opt => {
+            opt.classList.remove('border-purple-500', 'bg-purple-100', 'border-green-500', 'bg-green-100', 'border-red-500', 'bg-red-100');
+            opt.classList.add('border-gray-300');
+          });
+          
+          // 정답 확인
+          const isCorrect = answerIndex === quiz.correctAnswer;
+          
           if (isCorrect) {
-            resultDiv.className = 'p-4 rounded-lg mb-4 bg-green-100 border border-green-300';
-            resultDiv.innerHTML = '<i class="fas fa-check-circle text-green-600"></i> <strong>정답입니다!</strong> 음성 입력은 커서 위치에 삽입됩니다.';
+            option.classList.remove('border-gray-300');
+            option.classList.add('border-green-500', 'bg-green-100');
+            feedbackDiv.className = 'p-4 rounded-lg mb-6 bg-green-100 border border-green-300';
+            feedbackDiv.innerHTML = `
+              <div class="flex items-start">
+                <i class="fas fa-check-circle text-green-600 text-2xl mr-3"></i>
+                <div>
+                  <strong class="text-green-800">정답입니다!</strong>
+                  <p class="text-gray-700 mt-2">${quiz.explanation || ''}</p>
+                </div>
+              </div>
+            `;
           } else {
-            resultDiv.className = 'p-4 rounded-lg mb-4 bg-red-100 border border-red-300';
-            resultDiv.innerHTML = '<i class="fas fa-times-circle text-red-600"></i> <strong>틀렸습니다.</strong> 음성 입력은 커서 위치에 삽입되며, 기존 텍스트를 유지합니다.';
+            option.classList.remove('border-gray-300');
+            option.classList.add('border-red-500', 'bg-red-100');
+            
+            // 정답 표시
+            quizOptions[quiz.correctAnswer].classList.add('border-green-500', 'bg-green-100');
+            
+            feedbackDiv.className = 'p-4 rounded-lg mb-6 bg-red-100 border border-red-300';
+            feedbackDiv.innerHTML = `
+              <div class="flex items-start">
+                <i class="fas fa-times-circle text-red-600 text-2xl mr-3"></i>
+                <div>
+                  <strong class="text-red-800">틀렸습니다.</strong>
+                  <p class="text-gray-700 mt-2">${quiz.explanation || ''}</p>
+                </div>
+              </div>
+            `;
           }
           
-          options.forEach(opt => opt.disabled = true);
+          feedbackDiv.classList.remove('hidden');
+          
+          // 답변 저장
+          appState.quizAnswers[appState.currentQuizIndex] = {
+            questionId: quiz.id,
+            selectedAnswer: answerIndex,
+            correctAnswer: quiz.correctAnswer,
+            isCorrect
+          };
+          
+          // 다음 버튼 활성화
+          btnNextQuiz.disabled = false;
+          
+          // 옵션 버튼 비활성화
+          quizOptions.forEach(opt => opt.disabled = true);
         });
       });
-      
-      document.getElementById('btn-back-result').addEventListener('click', () => {
-        navManager.navTo('result');
-      });
+
+      if (btnPrevQuiz) {
+        btnPrevQuiz.addEventListener('click', () => {
+          if (appState.currentQuizIndex > 0) {
+            appState.currentQuizIndex--;
+            navManager.render();
+          }
+        });
+      }
+
+      if (btnNextQuiz) {
+        btnNextQuiz.addEventListener('click', () => {
+          appState.currentQuizIndex++;
+          navManager.render();
+        });
+      }
     }
   }
 };
@@ -487,3 +850,4 @@ document.getElementById('nav-forward').addEventListener('click', () => {
 navManager.render();
 
 console.log('App initialized. Views:', Object.keys(views));
+console.log('Workers Proxy API integrated: /api/matrix, /api/quiz');
