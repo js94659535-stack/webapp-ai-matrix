@@ -5,6 +5,7 @@ import { serveStatic } from 'hono/cloudflare-workers'
 // TypeScript types for Cloudflare bindings
 type Bindings = {
   GEMINI_API_KEY: string
+  DB: D1Database
 }
 
 const app = new Hono<{ Bindings: Bindings }>()
@@ -319,6 +320,97 @@ ${JSON.stringify(pointMap, null, 2)}
 
   } catch (error) {
     console.error('Quiz API Error:', error)
+    return c.json({
+      ok: false,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: error instanceof Error ? error.message : '알 수 없는 오류'
+      }
+    }, 500)
+  }
+})
+
+// ============================================
+// API Route 3: POST /api/sessions
+// 티켓 5: 학습 기록 저장
+// ============================================
+app.post('/api/sessions', async (c) => {
+  try {
+    const { sessionId, createdAt, inputText, matrixData, quizResult } = await c.req.json()
+
+    // 필수 필드 검증
+    if (!sessionId || !createdAt || !inputText || !matrixData || !quizResult) {
+      return c.json({
+        ok: false,
+        error: {
+          code: 'INVALID_REQUEST',
+          message: '필수 필드 누락: sessionId, createdAt, inputText, matrixData, quizResult'
+        }
+      }, 400)
+    }
+
+    // D1 데이터베이스에 저장
+    const db = c.env.DB
+    await db.prepare(
+      'INSERT INTO sessions (id, created_at, input_text, matrix_data, quiz_result) VALUES (?, ?, ?, ?, ?)'
+    ).bind(
+      sessionId,
+      createdAt,
+      inputText,
+      JSON.stringify(matrixData),
+      JSON.stringify(quizResult)
+    ).run()
+
+    return c.json({
+      ok: true,
+      data: {
+        sessionId,
+        createdAt
+      }
+    })
+
+  } catch (error) {
+    console.error('Session Save Error:', error)
+    return c.json({
+      ok: false,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: error instanceof Error ? error.message : '알 수 없는 오류'
+      }
+    }, 500)
+  }
+})
+
+// ============================================
+// API Route 4: GET /api/sessions
+// 티켓 5: 최근 학습 3개 조회
+// ============================================
+app.get('/api/sessions', async (c) => {
+  try {
+    const db = c.env.DB
+    
+    // 최근 3개 세션 조회
+    const result = await db.prepare(
+      'SELECT id, created_at, input_text, matrix_data, quiz_result FROM sessions ORDER BY created_at DESC LIMIT 3'
+    ).all()
+
+    const sessions = result.results.map((row: any) => ({
+      sessionId: row.id,
+      createdAt: row.created_at,
+      inputText: row.input_text,
+      matrixData: JSON.parse(row.matrix_data),
+      quizResult: JSON.parse(row.quiz_result)
+    }))
+
+    return c.json({
+      ok: true,
+      data: {
+        sessions
+      }
+    })
+
+  } catch (error) {
+    console.error('Session Load Error:', error)
     return c.json({
       ok: false,
       error: {

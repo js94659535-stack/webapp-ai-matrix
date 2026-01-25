@@ -262,6 +262,58 @@ async function callQuizAPI(pointMap) {
 }
 
 // ============================================
+// Session API Functions (티켓 5)
+// ============================================
+async function saveSessionAPI(sessionData) {
+  try {
+    const response = await fetch('/api/sessions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(sessionData)
+    });
+
+    const result = await response.json();
+    
+    if (!result.ok) {
+      throw new Error(result.error.message || '세션 저장 실패');
+    }
+
+    return result.data;
+  } catch (error) {
+    console.error('Session Save Error:', error);
+    throw error;
+  }
+}
+
+async function loadSessionsAPI() {
+  try {
+    const response = await fetch('/api/sessions', {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json'
+      }
+    });
+
+    const result = await response.json();
+    
+    if (!result.ok) {
+      throw new Error(result.error.message || '세션 불러오기 실패');
+    }
+
+    return result.data.sessions;
+  } catch (error) {
+    console.error('Session Load Error:', error);
+    throw error;
+  }
+}
+
+function generateSessionId() {
+  return 'session-' + Date.now() + '-' + Math.random().toString(36).substring(2, 15);
+}
+
+// ============================================
 // Helper Functions
 // ============================================
 function normalizeImportance(importance) {
@@ -300,22 +352,105 @@ const views = {
   home: {
     title: 'Home',
     render: () => `
-      <div class="bg-white rounded-lg shadow-lg p-8 max-w-2xl mx-auto">
+      <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto">
         <h1 class="text-4xl font-bold text-center text-gray-800 mb-6">
           <i class="fas fa-microphone text-blue-500"></i> 음성 입력 학습 앱
         </h1>
         <p class="text-gray-600 text-center mb-8">
           음성과 텍스트를 혼합하여 입력하고, AI가 학습 자료를 분석하여 퀴즈를 생성합니다.
         </p>
-        <button id="btn-start" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
-          시작하기 <i class="fas fa-arrow-right ml-2"></i>
+        <button id="btn-start" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-lg text-xl mb-6">
+          새로운 학습 시작 <i class="fas fa-arrow-right ml-2"></i>
         </button>
+        
+        <!-- 최근 학습 3개 (티켓 5) -->
+        <div id="recent-sessions-container" class="mt-8">
+          <h2 class="text-2xl font-bold text-gray-800 mb-4">
+            <i class="fas fa-history text-green-500"></i> 최근 학습
+          </h2>
+          <div id="recent-sessions-list" class="space-y-3">
+            <div class="text-center py-8 text-gray-500">
+              <i class="fas fa-spinner fa-spin text-3xl mb-2"></i>
+              <p>학습 기록을 불러오는 중...</p>
+            </div>
+          </div>
+        </div>
       </div>
     `,
-    init: () => {
+    init: async () => {
       document.getElementById('btn-start').addEventListener('click', () => {
         navManager.navTo('input');
       });
+      
+      // 최근 학습 3개 불러오기 (티켓 5)
+      try {
+        const sessions = await loadSessionsAPI();
+        const listContainer = document.getElementById('recent-sessions-list');
+        
+        if (sessions.length === 0) {
+          listContainer.innerHTML = `
+            <div class="text-center py-8 text-gray-500">
+              <i class="fas fa-inbox text-4xl mb-2"></i>
+              <p>아직 저장된 학습 기록이 없습니다.</p>
+            </div>
+          `;
+        } else {
+          listContainer.innerHTML = sessions.map((session, idx) => {
+            const date = new Date(session.createdAt);
+            const dateStr = date.toLocaleString('ko-KR', {
+              year: 'numeric',
+              month: '2-digit',
+              day: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit'
+            });
+            
+            const preview = session.inputText.substring(0, 80) + (session.inputText.length > 80 ? '...' : '');
+            const score = session.quizResult.score;
+            
+            return `
+              <div class="session-item p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition" data-session-id="${session.sessionId}">
+                <div class="flex justify-between items-start mb-2">
+                  <span class="text-sm font-semibold text-gray-700">${dateStr}</span>
+                  <span class="px-3 py-1 text-xs font-bold rounded ${score >= 80 ? 'bg-green-100 text-green-700' : score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}">
+                    점수: ${score}%
+                  </span>
+                </div>
+                <p class="text-gray-600 text-sm">${preview}</p>
+              </div>
+            `;
+          }).join('');
+          
+          // 세션 클릭 이벤트
+          document.querySelectorAll('.session-item').forEach(item => {
+            item.addEventListener('click', async () => {
+              const sessionId = item.dataset.sessionId;
+              const session = sessions.find(s => s.sessionId === sessionId);
+              
+              if (session) {
+                // appState에 세션 데이터 복원
+                appState.inputText = session.inputText;
+                appState.matrixData = session.matrixData;
+                appState.quizData = null; // 퀴즈는 재생성해야 함
+                appState.currentQuizIndex = 0;
+                appState.quizAnswers = [];
+                
+                // result 화면으로 이동
+                navManager.navTo('result');
+              }
+            });
+          });
+        }
+      } catch (error) {
+        const listContainer = document.getElementById('recent-sessions-list');
+        listContainer.innerHTML = `
+          <div class="text-center py-8 text-red-500">
+            <i class="fas fa-exclamation-triangle text-4xl mb-2"></i>
+            <p>학습 기록을 불러오는 데 실패했습니다.</p>
+          </div>
+        `;
+        console.error('Failed to load sessions:', error);
+      }
     }
   },
 
@@ -940,7 +1075,38 @@ const views = {
       const btnRetryQuiz = document.getElementById('btn-retry-quiz');
       
       if (btnBackResult) {
-        btnBackResult.addEventListener('click', () => {
+        btnBackResult.addEventListener('click', async () => {
+          // 티켓 5: Quiz 완료 시 세션 저장
+          try {
+            const quizzes = appState.quizData.quizzes;
+            const correctCount = appState.quizAnswers.filter(a => a.isCorrect).length;
+            const totalQuizzes = quizzes.length;
+            const percentage = Math.round((correctCount / totalQuizzes) * 100);
+            
+            // 오답 노드 ID 추출
+            const wrongNodeIds = appState.quizAnswers
+              .filter((answer, idx) => !answer.isCorrect)
+              .map((answer, idx) => quizzes[idx].relatedConceptId)
+              .filter(id => id); // null/undefined 제거
+            
+            const sessionData = {
+              sessionId: generateSessionId(),
+              createdAt: new Date().toISOString(),
+              inputText: appState.inputText,
+              matrixData: appState.matrixData,
+              quizResult: {
+                score: percentage,
+                wrongNodeIds
+              }
+            };
+            
+            await saveSessionAPI(sessionData);
+            console.log('Session saved successfully:', sessionData.sessionId);
+          } catch (error) {
+            console.error('Failed to save session:', error);
+            // 저장 실패해도 result 페이지로 이동은 허용
+          }
+          
           navManager.navTo('result');
         });
       }
