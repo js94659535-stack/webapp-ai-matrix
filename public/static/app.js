@@ -6,8 +6,15 @@ let appState = {
   matrixData: null,
   quizData: null,
   currentQuizIndex: 0,
-  quizAnswers: []
+  quizAnswers: [],
+  // Result View 상태
+  summaryLevel: 'standard', // brief / standard / detail
+  displayMode: 'summary', // summary / structure / mindmap
+  expandedNodes: new Set() // 펼쳐진 마인드맵 노드 ID
 };
+
+// 요청 경쟁 방지용 requestId
+let currentRequestId = 0;
 
 // ============================================
 // Navigation Stack Manager (불변조건 2)
@@ -255,6 +262,38 @@ async function callQuizAPI(pointMap) {
 }
 
 // ============================================
+// Helper Functions
+// ============================================
+function normalizeImportance(importance) {
+  if (!importance) return 'medium';
+  const lower = String(importance).toLowerCase();
+  if (lower === 'high') return 'high';
+  if (lower === 'low') return 'low';
+  return 'medium';
+}
+
+function toggleMindmapNode(nodeId) {
+  if (appState.expandedNodes.has(nodeId)) {
+    appState.expandedNodes.delete(nodeId);
+  } else {
+    appState.expandedNodes.add(nodeId);
+  }
+  
+  const contentEl = document.getElementById(`mindmap-content-${nodeId}`);
+  const iconEl = document.getElementById(`mindmap-icon-${nodeId}`);
+  
+  if (contentEl && iconEl) {
+    if (appState.expandedNodes.has(nodeId)) {
+      contentEl.style.display = 'block';
+      iconEl.className = 'fas fa-chevron-down';
+    } else {
+      contentEl.style.display = 'none';
+      iconEl.className = 'fas fa-chevron-right';
+    }
+  }
+}
+
+// ============================================
 // Views Definition
 // ============================================
 const views = {
@@ -389,6 +428,9 @@ const views = {
       const progressBar = document.querySelector('#processing-progress > div');
       const statusText = document.getElementById('processing-status');
       
+      // requestId로 요청 경쟁 방지
+      const requestId = ++currentRequestId;
+      
       // 프로그레스 바 애니메이션 시작
       progressBar.style.width = '30%';
       
@@ -397,6 +439,18 @@ const views = {
         
         // POST /api/matrix 호출
         const matrixData = await callMatrixAPI(appState.inputText);
+        
+        // 최신 요청만 반영 (요청 경쟁 방지)
+        if (requestId !== currentRequestId) {
+          console.log('Outdated request ignored (requestId:', requestId, 'vs current:', currentRequestId, ')');
+          return;
+        }
+        
+        // 현재 view가 processing인지 확인 (추가 방어)
+        if (navManager.getCurrentView() !== 'processing') {
+          console.log('User navigated away from processing, ignoring result');
+          return;
+        }
         
         // 전역 상태에 저장
         appState.matrixData = matrixData;
@@ -412,6 +466,12 @@ const views = {
         }, 500);
         
       } catch (error) {
+        // 요청이 무효화되었으면 에러도 무시
+        if (requestId !== currentRequestId) {
+          console.log('Error from outdated request, ignoring');
+          return;
+        }
+        
         progressBar.style.width = '100%';
         progressBar.style.backgroundColor = '#ef4444';
         statusText.textContent = `분석 실패: ${error.message}`;
@@ -429,6 +489,7 @@ const views = {
     render: () => {
       const data = appState.matrixData;
       
+      // 데이터 방어: matrixData가 없으면 input으로 복귀
       if (!data) {
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
@@ -442,44 +503,51 @@ const views = {
         `;
       }
 
-      const { summary, structure, pointMap } = data;
+      const summary = data.summary || {};
+      const structure = data.structure || {};
+      const pointMap = data.pointMap || [];
       
-      return `
-        <div class="bg-white rounded-lg shadow-lg p-8 max-w-6xl mx-auto">
-          <h2 class="text-3xl font-bold text-gray-800 mb-6">
-            <i class="fas fa-check-circle text-green-500"></i> AI 분석 결과
-          </h2>
-          
-          <!-- 요약 섹션 -->
-          <div class="mb-8">
-            <h3 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
-              <i class="fas fa-file-alt text-blue-500 mr-2"></i> 요약
-            </h3>
-            
-            <div class="space-y-4">
+      // displayMode별 컨텐츠 렌더링
+      let contentHTML = '';
+      
+      if (appState.displayMode === 'summary') {
+        // 요약 모드
+        const summaryLevel = appState.summaryLevel;
+        
+        contentHTML = `
+          <div class="space-y-4">
+            ${summaryLevel === 'brief' || summaryLevel === 'standard' || summaryLevel === 'detail' ? `
               <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
-                <h4 class="font-bold text-green-800 mb-2">간단 요약 (Simple)</h4>
-                <p class="text-gray-700">${summary.simple || '요약 없음'}</p>
+                <h4 class="font-bold text-green-800 mb-2">간단 요약</h4>
+                <p class="text-gray-700">${summary.simple || '데이터 없음'}</p>
               </div>
-              
-              <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
-                <h4 class="font-bold text-blue-800 mb-2">상세 요약 (Detailed)</h4>
-                <p class="text-gray-700">${summary.detailed || '요약 없음'}</p>
-              </div>
-              
-              <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
-                <h4 class="font-bold text-purple-800 mb-2">전문 요약 (Technical)</h4>
-                <p class="text-gray-700">${summary.technical || '요약 없음'}</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- 구조 섹션 -->
-          <div class="mb-8">
-            <h3 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
-              <i class="fas fa-sitemap text-indigo-500 mr-2"></i> 구조
-            </h3>
+            ` : ''}
             
+            ${summaryLevel === 'standard' || summaryLevel === 'detail' ? `
+              <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
+                <h4 class="font-bold text-blue-800 mb-2">상세 요약</h4>
+                <p class="text-gray-700">${summary.detailed || '데이터 없음'}</p>
+              </div>
+            ` : ''}
+            
+            ${summaryLevel === 'detail' ? `
+              <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
+                <h4 class="font-bold text-purple-800 mb-2">전문 요약</h4>
+                <p class="text-gray-700">${summary.technical || '데이터 없음'}</p>
+              </div>
+            ` : ''}
+          </div>
+        `;
+        
+        if (!summary.simple && !summary.detailed && !summary.technical) {
+          contentHTML = '<p class="text-gray-500 text-center py-8">요약 데이터가 없습니다.</p>';
+        }
+      } else if (appState.displayMode === 'structure') {
+        // 구조 모드
+        if (!structure.mainTopic && (!structure.subTopics || structure.subTopics.length === 0)) {
+          contentHTML = '<p class="text-gray-500 text-center py-8">구조 데이터가 없습니다.</p>';
+        } else {
+          contentHTML = `
             <div class="p-6 bg-indigo-50 rounded-lg">
               <div class="mb-4">
                 <span class="font-bold text-indigo-900">주제:</span>
@@ -495,42 +563,141 @@ const views = {
                 </ul>
               </div>
             </div>
-          </div>
-
-          <!-- 개념 맵 섹션 -->
-          <div class="mb-8">
-            <h3 class="text-2xl font-bold text-gray-700 mb-4 flex items-center">
-              <i class="fas fa-project-diagram text-orange-500 mr-2"></i> 개념 맵 (${pointMap ? pointMap.length : 0}개)
-            </h3>
-            
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              ${pointMap && pointMap.length > 0 
-                ? pointMap.map((point, index) => `
-                  <div class="p-4 border-2 border-gray-200 rounded-lg hover:border-orange-400 transition">
-                    <div class="flex items-center justify-between mb-2">
-                      <h4 class="font-bold text-gray-800">${point.concept}</h4>
-                      <span class="px-2 py-1 text-xs font-bold rounded ${
-                        point.importance === 'high' ? 'bg-red-100 text-red-700' :
-                        point.importance === 'medium' ? 'bg-yellow-100 text-yellow-700' :
-                        'bg-green-100 text-green-700'
-                      }">
-                        ${point.importance === 'high' ? '높음' : point.importance === 'medium' ? '중간' : '낮음'}
-                      </span>
-                    </div>
-                    <p class="text-sm text-gray-600 mb-3">${point.definition}</p>
-                    ${point.relatedConcepts && point.relatedConcepts.length > 0 ? `
-                      <div class="text-xs text-gray-500">
-                        <span class="font-semibold">관련 개념:</span> ${point.relatedConcepts.join(', ')}
+          `;
+        }
+      } else if (appState.displayMode === 'mindmap') {
+        // 마인드맵 모드
+        if (!pointMap || pointMap.length === 0) {
+          contentHTML = '<p class="text-gray-500 text-center py-8">마인드맵 데이터가 없습니다.</p>';
+        } else {
+          contentHTML = `
+            <div class="space-y-3">
+              ${pointMap.map(point => {
+                const normalizedImportance = normalizeImportance(point.importance);
+                const importanceColors = {
+                  high: 'bg-red-100 text-red-700 border-red-300',
+                  medium: 'bg-yellow-100 text-yellow-700 border-yellow-300',
+                  low: 'bg-green-100 text-green-700 border-green-300'
+                };
+                const importanceLabels = {
+                  high: '높음',
+                  medium: '중간',
+                  low: '낮음'
+                };
+                const isExpanded = appState.expandedNodes.has(point.id);
+                
+                return `
+                  <div class="border-2 border-gray-200 rounded-lg overflow-hidden hover:border-orange-400 transition">
+                    <button 
+                      class="w-full p-4 flex items-center justify-between bg-white hover:bg-gray-50 text-left"
+                      onclick="toggleMindmapNode('${point.id}')"
+                    >
+                      <div class="flex items-center gap-3">
+                        <i id="mindmap-icon-${point.id}" class="fas ${isExpanded ? 'fa-chevron-down' : 'fa-chevron-right'} text-gray-400"></i>
+                        <h4 class="font-bold text-gray-800 text-lg">${point.concept || '개념 없음'}</h4>
                       </div>
-                    ` : ''}
+                      <span class="px-3 py-1 text-xs font-bold rounded border ${importanceColors[normalizedImportance]}">
+                        ${importanceLabels[normalizedImportance]}
+                      </span>
+                    </button>
+                    
+                    <div 
+                      id="mindmap-content-${point.id}" 
+                      class="p-4 bg-gray-50 border-t border-gray-200"
+                      style="display: ${isExpanded ? 'block' : 'none'}"
+                    >
+                      <div class="mb-3">
+                        <span class="font-semibold text-gray-700">정의:</span>
+                        <p class="text-gray-600 mt-1">${point.definition || '정의 없음'}</p>
+                      </div>
+                      
+                      ${point.relatedConcepts && point.relatedConcepts.length > 0 ? `
+                        <div>
+                          <span class="font-semibold text-gray-700">관련 개념:</span>
+                          <div class="flex flex-wrap gap-2 mt-2">
+                            ${point.relatedConcepts.map(rc => `
+                              <span class="px-3 py-1 bg-blue-100 text-blue-700 text-sm rounded-full border border-blue-300">
+                                ${rc}
+                              </span>
+                            `).join('')}
+                          </div>
+                        </div>
+                      ` : '<p class="text-gray-400 text-sm">관련 개념 없음</p>'}
+                    </div>
                   </div>
-                `).join('') 
-                : '<p class="text-gray-500 col-span-2">개념 맵이 없습니다.</p>'}
+                `;
+              }).join('')}
+            </div>
+          `;
+        }
+      }
+      
+      return `
+        <div class="bg-white rounded-lg shadow-lg max-w-6xl mx-auto">
+          <!-- Sticky Controls -->
+          <div class="sticky top-0 z-10 bg-white border-b-2 border-gray-200 p-4 rounded-t-lg">
+            <h2 class="text-2xl font-bold text-gray-800 mb-4 flex items-center">
+              <i class="fas fa-check-circle text-green-500 mr-2"></i> AI 분석 결과
+            </h2>
+            
+            <!-- Summary Level Controls -->
+            <div class="mb-3">
+              <label class="block text-sm font-semibold text-gray-700 mb-2">요약 수준</label>
+              <div class="flex gap-2">
+                <button 
+                  id="level-brief" 
+                  class="px-4 py-2 rounded-lg font-medium transition ${appState.summaryLevel === 'brief' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
+                >
+                  간단
+                </button>
+                <button 
+                  id="level-standard" 
+                  class="px-4 py-2 rounded-lg font-medium transition ${appState.summaryLevel === 'standard' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
+                >
+                  표준
+                </button>
+                <button 
+                  id="level-detail" 
+                  class="px-4 py-2 rounded-lg font-medium transition ${appState.summaryLevel === 'detail' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
+                >
+                  상세
+                </button>
+              </div>
+            </div>
+            
+            <!-- Display Mode Controls -->
+            <div>
+              <label class="block text-sm font-semibold text-gray-700 mb-2">표시 모드</label>
+              <div class="flex gap-2">
+                <button 
+                  id="mode-summary" 
+                  class="px-4 py-2 rounded-lg font-medium transition ${appState.displayMode === 'summary' ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
+                >
+                  <i class="fas fa-file-alt mr-1"></i> 요약
+                </button>
+                <button 
+                  id="mode-structure" 
+                  class="px-4 py-2 rounded-lg font-medium transition ${appState.displayMode === 'structure' ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
+                >
+                  <i class="fas fa-sitemap mr-1"></i> 구조
+                </button>
+                <button 
+                  id="mode-mindmap" 
+                  class="px-4 py-2 rounded-lg font-medium transition ${appState.displayMode === 'mindmap' ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
+                >
+                  <i class="fas fa-project-diagram mr-1"></i> 마인드맵
+                </button>
+              </div>
             </div>
           </div>
-
-          <!-- 액션 버튼 -->
-          <div class="space-y-3">
+          
+          <!-- Content Area -->
+          <div class="p-6">
+            ${contentHTML}
+          </div>
+          
+          <!-- Action Buttons -->
+          <div class="p-6 border-t-2 border-gray-200 space-y-3">
             <button id="btn-generate-quiz" class="w-full bg-purple-500 hover:bg-purple-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
               퀴즈 생성하기 <i class="fas fa-question-circle ml-2"></i>
             </button>
@@ -551,6 +718,54 @@ const views = {
         return;
       }
 
+      // Summary Level 버튼
+      const levelBrief = document.getElementById('level-brief');
+      const levelStandard = document.getElementById('level-standard');
+      const levelDetail = document.getElementById('level-detail');
+      
+      if (levelBrief) {
+        levelBrief.addEventListener('click', () => {
+          appState.summaryLevel = 'brief';
+          navManager.render();
+        });
+      }
+      if (levelStandard) {
+        levelStandard.addEventListener('click', () => {
+          appState.summaryLevel = 'standard';
+          navManager.render();
+        });
+      }
+      if (levelDetail) {
+        levelDetail.addEventListener('click', () => {
+          appState.summaryLevel = 'detail';
+          navManager.render();
+        });
+      }
+      
+      // Display Mode 버튼
+      const modeSummary = document.getElementById('mode-summary');
+      const modeStructure = document.getElementById('mode-structure');
+      const modeMindmap = document.getElementById('mode-mindmap');
+      
+      if (modeSummary) {
+        modeSummary.addEventListener('click', () => {
+          appState.displayMode = 'summary';
+          navManager.render();
+        });
+      }
+      if (modeStructure) {
+        modeStructure.addEventListener('click', () => {
+          appState.displayMode = 'structure';
+          navManager.render();
+        });
+      }
+      if (modeMindmap) {
+        modeMindmap.addEventListener('click', () => {
+          appState.displayMode = 'mindmap';
+          navManager.render();
+        });
+      }
+
       const btnGenerateQuiz = document.getElementById('btn-generate-quiz');
       const btnRestart = document.getElementById('btn-restart');
       
@@ -561,7 +776,12 @@ const views = {
           btnGenerateQuiz.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> 퀴즈 생성 중...';
           
           try {
-            const pointMap = appState.matrixData.pointMap;
+            const pointMap = appState.matrixData.pointMap || [];
+            
+            if (pointMap.length === 0) {
+              throw new Error('마인드맵 데이터가 없어 퀴즈를 생성할 수 없습니다.');
+            }
+            
             const quizData = await callQuizAPI(pointMap);
             
             appState.quizData = quizData;
@@ -586,7 +806,10 @@ const views = {
             matrixData: null,
             quizData: null,
             currentQuizIndex: 0,
-            quizAnswers: []
+            quizAnswers: [],
+            summaryLevel: 'standard',
+            displayMode: 'summary',
+            expandedNodes: new Set()
           };
           navManager.navHome();
         });
@@ -616,7 +839,7 @@ const views = {
       const currentIndex = appState.currentQuizIndex;
       const totalQuizzes = quizzes.length;
       
-      // 퀴즈가 모두 끝났으면 결과 표시
+      // 퀴즈가 모두 끝났으면 결과 표시 (Score 화면)
       if (currentIndex >= totalQuizzes) {
         const correctCount = appState.quizAnswers.filter(a => a.isCorrect).length;
         const percentage = Math.round((correctCount / totalQuizzes) * 100);
@@ -846,8 +1069,12 @@ document.getElementById('nav-forward').addEventListener('click', () => {
   navManager.navForward();
 });
 
+// Make toggleMindmapNode globally accessible
+window.toggleMindmapNode = toggleMindmapNode;
+
 // Initial render
 navManager.render();
 
 console.log('App initialized. Views:', Object.keys(views));
 console.log('Workers Proxy API integrated: /api/matrix, /api/quiz');
+console.log('Result View: summaryLevel + displayMode controls ready');
