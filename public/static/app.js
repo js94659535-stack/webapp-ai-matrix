@@ -17,6 +17,19 @@ let appState = {
 let currentRequestId = 0;
 
 // ============================================
+// Helper Functions - Security
+// ============================================
+function escapeHTML(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+// ============================================
 // Navigation Stack Manager (불변조건 2)
 // ============================================
 class NavigationManager {
@@ -144,8 +157,16 @@ class STTManager {
 
       this.recognition.onend = () => {
         if (this.isRecording) {
-          // 자동으로 다시 시작
-          this.recognition.start();
+          // 자동으로 다시 시작 (200ms 딜레이로 중복 start 방지)
+          try {
+            setTimeout(() => {
+              if (this.isRecording) {
+                this.recognition.start();
+              }
+            }, 200);
+          } catch (e) {
+            console.error('Failed to restart STT:', e);
+          }
         }
       };
 
@@ -409,14 +430,14 @@ const views = {
             const score = session.quizResult.score;
             
             return `
-              <div class="session-item p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition" data-session-id="${session.sessionId}">
+              <div class="session-item p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition" data-session-id="${escapeHTML(session.sessionId)}">
                 <div class="flex justify-between items-start mb-2">
-                  <span class="text-sm font-semibold text-gray-700">${dateStr}</span>
+                  <span class="text-sm font-semibold text-gray-700">${escapeHTML(dateStr)}</span>
                   <span class="px-3 py-1 text-xs font-bold rounded ${score >= 80 ? 'bg-green-100 text-green-700' : score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}">
                     점수: ${score}%
                   </span>
                 </div>
-                <p class="text-gray-600 text-sm">${preview}</p>
+                <p class="text-gray-600 text-sm">${escapeHTML(preview)}</p>
               </div>
             `;
           }).join('');
@@ -651,24 +672,23 @@ const views = {
         
         contentHTML = `
           <div class="space-y-4">
-            ${summaryLevel === 'brief' || summaryLevel === 'standard' || summaryLevel === 'detail' ? `
-              <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
-                <h4 class="font-bold text-green-800 mb-2">간단 요약</h4>
-                <p class="text-gray-700">${summary.simple || '데이터 없음'}</p>
-              </div>
-            ` : ''}
+            <!-- 간단 요약 (모든 레벨에서 표시) -->
+            <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
+              <h4 class="font-bold text-green-800 mb-2">간단 요약</h4>
+              <p class="text-gray-700">${escapeHTML(summary.simple) || '데이터 없음'}</p>
+            </div>
             
             ${summaryLevel === 'standard' || summaryLevel === 'detail' ? `
               <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
                 <h4 class="font-bold text-blue-800 mb-2">상세 요약</h4>
-                <p class="text-gray-700">${summary.detailed || '데이터 없음'}</p>
+                <p class="text-gray-700">${escapeHTML(summary.detailed) || '데이터 없음'}</p>
               </div>
             ` : ''}
             
             ${summaryLevel === 'detail' ? `
               <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
                 <h4 class="font-bold text-purple-800 mb-2">전문 요약</h4>
-                <p class="text-gray-700">${summary.technical || '데이터 없음'}</p>
+                <p class="text-gray-700">${escapeHTML(summary.technical) || '데이터 없음'}</p>
               </div>
             ` : ''}
           </div>
@@ -686,14 +706,14 @@ const views = {
             <div class="p-6 bg-indigo-50 rounded-lg">
               <div class="mb-4">
                 <span class="font-bold text-indigo-900">주제:</span>
-                <span class="text-gray-700 ml-2">${structure.mainTopic || '주제 없음'}</span>
+                <span class="text-gray-700 ml-2">${escapeHTML(structure.mainTopic) || '주제 없음'}</span>
               </div>
               
               <div>
                 <span class="font-bold text-indigo-900">하위 주제:</span>
                 <ul class="list-disc list-inside ml-4 mt-2 space-y-1">
                   ${structure.subTopics && structure.subTopics.length > 0 
-                    ? structure.subTopics.map(topic => `<li class="text-gray-700">${topic}</li>`).join('') 
+                    ? structure.subTopics.map(topic => `<li class="text-gray-700">${escapeHTML(topic)}</li>`).join('') 
                     : '<li class="text-gray-500">하위 주제 없음</li>'}
                 </ul>
               </div>
@@ -725,11 +745,11 @@ const views = {
                   <div class="border-2 border-gray-200 rounded-lg overflow-hidden hover:border-orange-400 transition">
                     <button 
                       class="w-full p-4 flex items-center justify-between bg-white hover:bg-gray-50 text-left"
-                      onclick="toggleMindmapNode('${point.id}')"
+                      onclick="toggleMindmapNode('${escapeHTML(point.id)}')"
                     >
                       <div class="flex items-center gap-3">
-                        <i id="mindmap-icon-${point.id}" class="fas ${isExpanded ? 'fa-chevron-down' : 'fa-chevron-right'} text-gray-400"></i>
-                        <h4 class="font-bold text-gray-800 text-lg">${point.concept || '개념 없음'}</h4>
+                        <i id="mindmap-icon-${escapeHTML(point.id)}" class="fas ${isExpanded ? 'fa-chevron-down' : 'fa-chevron-right'} text-gray-400"></i>
+                        <h4 class="font-bold text-gray-800 text-lg">${escapeHTML(point.concept) || '개념 없음'}</h4>
                       </div>
                       <span class="px-3 py-1 text-xs font-bold rounded border ${importanceColors[normalizedImportance]}">
                         ${importanceLabels[normalizedImportance]}
@@ -737,13 +757,13 @@ const views = {
                     </button>
                     
                     <div 
-                      id="mindmap-content-${point.id}" 
+                      id="mindmap-content-${escapeHTML(point.id)}" 
                       class="p-4 bg-gray-50 border-t border-gray-200"
                       style="display: ${isExpanded ? 'block' : 'none'}"
                     >
                       <div class="mb-3">
                         <span class="font-semibold text-gray-700">정의:</span>
-                        <p class="text-gray-600 mt-1">${point.definition || '정의 없음'}</p>
+                        <p class="text-gray-600 mt-1">${escapeHTML(point.definition) || '정의 없음'}</p>
                       </div>
                       
                       ${point.relatedConcepts && point.relatedConcepts.length > 0 ? `
@@ -752,7 +772,7 @@ const views = {
                           <div class="flex flex-wrap gap-2 mt-2">
                             ${point.relatedConcepts.map(rc => `
                               <span class="px-3 py-1 bg-blue-100 text-blue-700 text-sm rounded-full border border-blue-300">
-                                ${rc}
+                                ${escapeHTML(rc)}
                               </span>
                             `).join('')}
                           </div>
@@ -979,6 +999,29 @@ const views = {
         const correctCount = appState.quizAnswers.filter(a => a.isCorrect).length;
         const percentage = Math.round((correctCount / totalQuizzes) * 100);
         
+        // 티켓 5: Score 화면 렌더링 시점에 세션 저장 (즉시 실행)
+        (async () => {
+          try {
+            const wrongNodeIds = appState.quizAnswers
+              .filter((answer, idx) => !answer.isCorrect)
+              .map((answer, idx) => quizzes[idx].relatedConceptId)
+              .filter(id => id);
+            
+            const sessionData = {
+              sessionId: generateSessionId(),
+              createdAt: new Date().toISOString(),
+              inputText: appState.inputText,
+              matrixData: appState.matrixData,
+              quizResult: { score: percentage, wrongNodeIds }
+            };
+            
+            await saveSessionAPI(sessionData);
+            console.log('Session saved on quiz completion:', sessionData.sessionId);
+          } catch (error) {
+            console.error('Failed to save session on score render:', error);
+          }
+        })();
+        
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-3xl mx-auto">
             <h2 class="text-3xl font-bold text-gray-800 mb-6 text-center">
@@ -1005,7 +1048,7 @@ const views = {
                         ${answer.isCorrect ? '✓ 정답' : '✗ 오답'}
                       </span>
                     </div>
-                    <p class="text-sm text-gray-600">${quizzes[idx].question}</p>
+                    <p class="text-sm text-gray-600">${escapeHTML(quizzes[idx].question)}</p>
                   </div>
                 `).join('')}
               </div>
@@ -1038,12 +1081,12 @@ const views = {
           </div>
           
           <div class="mb-6">
-            <p class="text-xl text-gray-700 mb-6">${quiz.question}</p>
+            <p class="text-xl text-gray-700 mb-6">${escapeHTML(quiz.question)}</p>
             
             <div class="space-y-3" id="quiz-options">
               ${quiz.options.map((option, idx) => `
                 <button class="quiz-option w-full text-left p-4 border-2 border-gray-300 rounded-lg hover:border-purple-500 hover:bg-purple-50 transition" data-index="${idx}">
-                  ${String.fromCharCode(65 + idx)}. ${option}
+                  ${String.fromCharCode(65 + idx)}. ${escapeHTML(option)}
                 </button>
               `).join('')}
             </div>
@@ -1075,38 +1118,8 @@ const views = {
       const btnRetryQuiz = document.getElementById('btn-retry-quiz');
       
       if (btnBackResult) {
-        btnBackResult.addEventListener('click', async () => {
-          // 티켓 5: Quiz 완료 시 세션 저장
-          try {
-            const quizzes = appState.quizData.quizzes;
-            const correctCount = appState.quizAnswers.filter(a => a.isCorrect).length;
-            const totalQuizzes = quizzes.length;
-            const percentage = Math.round((correctCount / totalQuizzes) * 100);
-            
-            // 오답 노드 ID 추출
-            const wrongNodeIds = appState.quizAnswers
-              .filter((answer, idx) => !answer.isCorrect)
-              .map((answer, idx) => quizzes[idx].relatedConceptId)
-              .filter(id => id); // null/undefined 제거
-            
-            const sessionData = {
-              sessionId: generateSessionId(),
-              createdAt: new Date().toISOString(),
-              inputText: appState.inputText,
-              matrixData: appState.matrixData,
-              quizResult: {
-                score: percentage,
-                wrongNodeIds
-              }
-            };
-            
-            await saveSessionAPI(sessionData);
-            console.log('Session saved successfully:', sessionData.sessionId);
-          } catch (error) {
-            console.error('Failed to save session:', error);
-            // 저장 실패해도 result 페이지로 이동은 허용
-          }
-          
+        btnBackResult.addEventListener('click', () => {
+          // 세션 저장은 Score 화면 렌더링 시점에 이미 완료됨
           navManager.navTo('result');
         });
       }
@@ -1152,7 +1165,7 @@ const views = {
                 <i class="fas fa-check-circle text-green-600 text-2xl mr-3"></i>
                 <div>
                   <strong class="text-green-800">정답입니다!</strong>
-                  <p class="text-gray-700 mt-2">${quiz.explanation || ''}</p>
+                  <p class="text-gray-700 mt-2">${escapeHTML(quiz.explanation) || ''}</p>
                 </div>
               </div>
             `;
@@ -1169,7 +1182,7 @@ const views = {
                 <i class="fas fa-times-circle text-red-600 text-2xl mr-3"></i>
                 <div>
                   <strong class="text-red-800">틀렸습니다.</strong>
-                  <p class="text-gray-700 mt-2">${quiz.explanation || ''}</p>
+                  <p class="text-gray-700 mt-2">${escapeHTML(quiz.explanation) || ''}</p>
                 </div>
               </div>
             `;
