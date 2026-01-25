@@ -260,6 +260,83 @@ async function generateQuiz(pointMap) {
 - `5d1d2e4`: API 문서화
 - `dcd64e6`: Ticket 3-vanilla (Workers 프록시 API 통합 완료)
 - `63651ae`: Ticket 4 (Result View 안정화 + Sticky Controls + Mindmap Accordion)
+- `bc4401b`: Ticket 5 (학습 기록 저장 D1 - 최소 버전)
+
+## Ticket 5 구현 내용 (bc4401b)
+
+### 🎯 목표: 학습 기록 저장 (D1) - 최소 버전
+**서비스성 확보**: 저장 1회 + 불러오기 1회만 구현
+
+### 📦 구현된 기능
+
+#### 1️⃣ D1 데이터베이스 설정
+- **테이블**: `sessions` (id, created_at, input_text, matrix_data, quiz_result)
+- **마이그레이션**: `migrations/0001_create_sessions.sql`
+- **인덱스**: created_at DESC (최근 3개 조회 최적화)
+
+#### 2️⃣ Backend API (2개 라우트)
+**POST /api/sessions** - 세션 저장
+```json
+{
+  "sessionId": "uuid",
+  "createdAt": "2026-01-25T11:00:00.000Z",
+  "inputText": "원문",
+  "matrixData": { ... },
+  "quizResult": {
+    "score": 85,
+    "wrongNodeIds": ["P3", "P7"]
+  }
+}
+```
+
+**GET /api/sessions** - 최근 3개 조회
+```json
+{
+  "ok": true,
+  "data": {
+    "sessions": [ ... ]
+  }
+}
+```
+
+#### 3️⃣ Frontend 기능
+1. **Quiz 완료 시 자동 저장**
+   - "결과 페이지로" 버튼 클릭 시 세션 저장
+   - sessionId 자동 생성 (UUID)
+   - 점수(%) 및 오답 노드 ID 저장
+
+2. **Home 화면에 최근 학습 3개 표시**
+   - 날짜/시간 표시 (한국어 형식)
+   - 점수 뱃지 (80%+ 초록, 60-79% 노랑, 60% 미만 빨강)
+   - 원문 미리보기 (80자)
+
+3. **세션 클릭 시 result 화면 재현**
+   - matrixData 복원
+   - summaryLevel/displayMode 상태 유지
+   - 즉시 result 화면으로 이동
+
+### 🔒 불변조건 준수
+- ✅ NavigationManager 변경 없음
+- ✅ STTManager 변경 없음
+- ✅ 5개 view 구조 유지 (home/input/processing/result/quiz)
+- ✅ API 스키마 변경 없음 (matrix, quiz)
+
+### ✅ DoD 테스트 결과
+1. ✅ **세션 저장**: POST /api/sessions → 200 OK
+2. ✅ **세션 불러오기**: GET /api/sessions → 배열 반환
+3. ✅ **result 화면 재현**: matrixData 정확히 복원
+4. ✅ **콘솔 에러**: 0개
+
+### 📊 변경 통계
+- **신규 파일**: `migrations/0001_create_sessions.sql`
+- **수정 파일**: `wrangler.jsonc`, `ecosystem.config.cjs`, `src/index.tsx`, `public/static/app.js`
+- **변경량**: 284 insertions(+), 31 deletions(-)
+
+### 🚫 구현 범위 제한 (절대 확장 금지)
+- ❌ 사용자 계정 시스템 추가 금지
+- ❌ 수정/삭제 기능 금지
+- ❌ 통계/분석 금지
+- ✅ 저장 1회 + 불러오기 1회만
 
 ## Ticket 4 구현 내용 (63651ae)
 
@@ -303,7 +380,8 @@ async function generateQuiz(pointMap) {
 ## 다음 단계
 - [x] 프론트엔드에서 API 호출 통합 (Ticket 3 완료)
 - [x] Result View 안정화 및 요약 모드 UI 개선 (Ticket 4 완료)
-- [ ] Cloudflare Pages 배포
+- [x] 학습 기록 저장 (D1) - 최소 버전 (Ticket 5 완료)
+- [ ] Cloudflare Pages 프로덕션 배포
 
 ## 문의
 문제 발생 시 콘솔 로그 및 API 응답 에러 확인:
