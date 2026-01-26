@@ -1108,6 +1108,9 @@ app.get('/', (c) => {
         <script src="/static/engine-api-client.js"></script>
         <script src="/static/engine-router.js"></script>
         
+        <!-- ✅ RESULT UI SYSTEM: 결과 화면 상태 관리 -->
+        <script src="/static/result-ui.js"></script>
+        
         <!-- ✅ BOOTSTRAP SAFE ORDER: app.js 먼저, PATCH는 나중에 -->
         <script src="/static/app.js"></script>
         <script src="/static/matrix-dedupe-patch.js"></script>
