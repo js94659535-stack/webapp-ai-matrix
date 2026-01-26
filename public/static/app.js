@@ -141,9 +141,12 @@ class NavigationManager {
       document.getElementById('nav-back').disabled = this.currentIndex === 0;
       document.getElementById('nav-forward').disabled = this.currentIndex === this.history.length - 1;
       
-      // View의 이벤트 리스너 초기화
+      // View의 이벤트 리스너 초기화 (async 지원)
       if (view.init) {
-        view.init();
+        // init이 async 함수일 수 있으므로 Promise로 처리
+        Promise.resolve(view.init()).catch(err => {
+          console.error(`[NAV] Error in view init for '${currentViewName}':`, err);
+        });
       }
     }
 
@@ -2874,6 +2877,9 @@ const FixedResultControls = (() => {
 // Initialize Application (DOMContentLoaded wrapper)
 // ============================================
 (function initApp() {
+  // Global navManager instance
+  let navManager = null;
+
   // ✅ DOM이 완전히 로드된 후 초기화
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', initAppNow);
@@ -2884,7 +2890,8 @@ const FixedResultControls = (() => {
   function initAppNow() {
     console.log('[APP] Initializing...');
     
-    const navManager = new NavigationManager();
+    navManager = new NavigationManager();
+    window.navManager = navManager; // ✅ Expose globally for views
 
     // Register all views
     Object.keys(views).forEach(viewName => {
@@ -2923,8 +2930,6 @@ const FixedResultControls = (() => {
     console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
     console.log('Result View: summaryLevel + displayMode controls ready');
     console.log('SVG Mindmap Engine: Ticket 7 integrated');
-    
-    // ✅ navManager를 전역으로 노출 (디버깅용)
-    window.__navManager = navManager;
+    console.log('[APP] navManager exposed globally as window.navManager');
   }
 })();
