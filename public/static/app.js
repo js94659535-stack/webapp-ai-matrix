@@ -2358,11 +2358,11 @@ const views = {
       const structure = data.structure || {};
       const pointMap = data.pointMap || [];
       
-      // ✅ PATCH B: 단일 렌더링 함수 사용 (간단/표준/상세 중복 표시 제거)
+      // ✅ PATCH B-v2: 단일 렌더링 함수 사용 (3-level × 4-mode 스키마)
       let contentHTML = '';
       
-      if (typeof window.__renderResultContent === 'function') {
-        contentHTML = window.__renderResultContent(data);
+      if (typeof window.MS_renderResultBody === 'function') {
+        contentHTML = window.MS_renderResultBody(data);
       } else {
         // Fallback: 패치 로드 전
         contentHTML = '<div class="text-gray-500 text-center py-8">렌더링 패치를 로딩 중입니다...</div>';
@@ -3012,7 +3012,7 @@ const FixedResultControls = (() => {
   let root = null;
 
   const LEVELS = ['brief', 'standard', 'detail'];
-  const MODES  = ['summary', 'structure', 'mindmap'];
+  const MODES  = ['summary', 'structure', 'mindmap', 'selftest'];
 
   function ensureRoot() {
     if (!root) root = document.getElementById('fixed-result-controls');
@@ -3072,6 +3072,10 @@ const FixedResultControls = (() => {
                 <button data-ms-action="set-mode" data-ms-value="mindmap"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   <i class="fas fa-project-diagram mr-1"></i> 마인드맵
+                </button>
+                <button data-ms-action="set-mode" data-ms-value="selftest"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  <i class="fas fa-question-circle mr-1"></i> 셀프테스트
                 </button>
               </div>
             </div>

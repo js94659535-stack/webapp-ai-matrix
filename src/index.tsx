@@ -18,6 +18,118 @@ app.use('/api/*', cors())
 app.use('/static/*', serveStatic({ root: './public' }))
 
 // ============================================
+// ONE-BLOCK PATCH: SUMMARY ENGINE FINAL - Type Definitions
+// ============================================
+type SummaryPack = {
+  narrative: string
+  structured: string
+  mindmap: { title: string; nodes: { id: string; label: string }[]; edges: { from: string; to: string }[] }
+  selfTest: { passScore: number; questions: { q: string; a: string }[] }
+}
+type MatrixNormalized = {
+  summary: { simple: SummaryPack; standard: SummaryPack; detailed: SummaryPack }
+  meta: { textLength: number; version: string }
+}
+
+// ============================================
+// Utils: Normalize Matrix Response
+// ============================================
+function safeStr(v: any, fallback = '') {
+  return typeof v === 'string' ? v : fallback
+}
+function safeArr<T>(v: any, fallback: T[] = []) {
+  return Array.isArray(v) ? v : fallback
+}
+function defaultMindmap(title: string): SummaryPack['mindmap'] {
+  return {
+    title,
+    nodes: [{ id: 'core', label: title || '핵심' }],
+    edges: []
+  }
+}
+function defaultSelfTest(): SummaryPack['selfTest'] {
+  return { passScore: 80, questions: [] }
+}
+function packFallback(title: string, baseText: string): SummaryPack {
+  // 최소한 "빈칸"으로 내려가지 않게 보정
+  return {
+    narrative: baseText ? baseText.slice(0, 600) : '',
+    structured: baseText ? `- 핵심: ${baseText.slice(0, 120)}\n- 포인트: \n- 예시: \n- 정리: ` : '',
+    mindmap: defaultMindmap(title),
+    selfTest: defaultSelfTest()
+  }
+}
+function normalizeMatrix(raw: any, originalText: string): MatrixNormalized {
+  const title = '학습 내용'
+  const base = packFallback(title, originalText)
+
+  const getPack = (obj: any): SummaryPack => {
+    const p = obj || {}
+    const mm = p.mindmap || {}
+    const st = p.selfTest || {}
+
+    return {
+      narrative: safeStr(p.narrative, base.narrative),
+      structured: safeStr(p.structured, base.structured),
+      mindmap: {
+        title: safeStr(mm.title, base.mindmap.title),
+        nodes: safeArr(mm.nodes, base.mindmap.nodes),
+        edges: safeArr(mm.edges, base.mindmap.edges)
+      },
+      selfTest: {
+        passScore: typeof st.passScore === 'number' ? st.passScore : 80,
+        questions: safeArr(st.questions, [])
+      }
+    }
+  }
+
+  const summary = raw?.summary || {}
+  const out: MatrixNormalized = {
+    summary: {
+      simple: getPack(summary.simple),
+      standard: getPack(summary.standard ?? summary.detailed), // legacy 호환
+      detailed: getPack(summary.detailed ?? summary.technical) // legacy 호환
+    },
+    meta: { textLength: (originalText || '').length, version: 'summary-engine-final-v1' }
+  }
+
+  // ✅ 혹시라도 문자열이 너무 짧으면(=모델이 비웠음) 최소 보정
+  ;(['simple', 'standard', 'detailed'] as const).forEach((k) => {
+    const p = out.summary[k]
+    if (!p.narrative || p.narrative.trim().length < 20) p.narrative = base.narrative
+    if (!p.structured || p.structured.trim().length < 20) p.structured = base.structured
+    if (!p.mindmap?.nodes?.length) p.mindmap = base.mindmap
+
+    // ✅ 최소 개수 보장: mindmap 5노드, 4에지
+    if (p.mindmap.nodes.length < 5) {
+      const needed = 5 - p.mindmap.nodes.length
+      for (let i = 0; i < needed; i++) {
+        p.mindmap.nodes.push({ id: `auto${i + 1}`, label: `포인트 ${i + 1}` })
+      }
+    }
+    if (p.mindmap.edges.length < 4) {
+      const needed = 4 - p.mindmap.edges.length
+      for (let i = 0; i < needed; i++) {
+        const from = i === 0 ? 'root' : p.mindmap.nodes[i % p.mindmap.nodes.length].id
+        const to = p.mindmap.nodes[(i + 1) % p.mindmap.nodes.length].id
+        p.mindmap.edges.push({ from, to })
+      }
+    }
+
+    // ✅ 최소 개수 보장: selfTest 5문항
+    if (!p.selfTest) p.selfTest = base.selfTest
+    if (p.selfTest.questions.length < 5) {
+      const needed = 5 - p.selfTest.questions.length
+      for (let i = 0; i < needed; i++) {
+        p.selfTest.questions.push({ q: `질문 ${i + 1}?`, a: `답 ${i + 1}` })
+      }
+    }
+  })
+
+  return out
+}
+
+// ============================================
 // Utils: Length calculation and enforcement
 // ============================================
 function clamp(n: number, min: number, max: number) {
@@ -248,55 +360,68 @@ app.post('/api/matrix', async (c) => {
     const targets = computeTargets(text)
     
     /* ============================
-       PATCH A: /api/matrix 출력 스키마 강제 (summary + structure + mindmap)
-       - 프론트가 "없는 데이터"를 렌더하려다 실패하는 원인을 원천 차단
-       - 반드시 JSON only, 아래 스키마로만 응답하게 강제
+       ✅ ONE-BLOCK PATCH: SUMMARY ENGINE FINAL v2
+       목표:
+       - /api/matrix 응답 스키마를 항상 동일하게 강제
+       - 3레벨(simple/standard/detailed) × 4모드(narrative/structured/mindmap/selfTest) 전부 채움
+       - mindmap: 최소 5노드, 4에지
+       - selfTest: 최소 5문항
        ============================ */
-    const MATRIX_JSON_SCHEMA_PROMPT = `당신은 학습 엔진입니다. 아래 "입력 텍스트"를 기반으로 반드시 JSON만 출력하세요.
-절대 마크다운/설명/코드블록/주석을 출력하지 마세요. JSON 이외의 문자가 있으면 실패입니다.
+    const MATRIX_SCHEMA_PROMPT = `당신은 한국어 학습 요약 엔진입니다. 아래 "입력 텍스트"를 3가지 수준(간단/표준/상세)으로 분석하여 JSON만 출력하세요.
+절대 마크다운/설명/코드블록/주석을 출력하지 마세요. JSON 이외의 문자는 실패입니다.
 
-[출력 JSON 스키마 - 반드시 준수]
+[필수 출력 스키마]
 {
   "summary": {
-    "simple": "간단 요약(핵심만, 짧게)",
-    "detailed": "표준 요약(핵심+맥락, 중간 길이)",
-    "technical": "상세 요약(개념/논리/근거 포함, 가장 자세히)"
-  },
-  "structure": {
-    "title": "한 줄 제목",
-    "bullets": ["핵심 포인트 5~12개 불릿"],
-    "terms": [
-      { "term": "용어", "definition": "정의", "example": "예시(있으면)" }
-    ]
-  },
-  "mindmap": {
-    "root": "핵심 개념(짧게)",
-    "nodes": [
-      { "id": "n1", "label": "개념", "group": "A|B|C" }
-    ],
-    "edges": [
-      { "from": "root", "to": "n1", "label": "관계(선택)" }
-    ]
-  },
-  "pointMap": [
-    {
-      "id": "node-1",
-      "concept": "중심 개념",
-      "definition": "정의",
-      "importance": "high|medium|low",
-      "relatedConcepts": ["연결 개념들"]
+    "simple": {
+      "narrative": "(50~100자) 핵심만 서술",
+      "structured": "(불릿형) - 핵심\n- 요점",
+      "mindmap": {
+        "title": "한 줄 제목",
+        "nodes": [{ "id": "n1", "label": "개념" }],
+        "edges": [{ "from": "root", "to": "n1" }]
+      },
+      "selfTest": {
+        "passScore": 80,
+        "questions": [{ "q": "질문1?", "a": "답변1" }]
+      }
+    },
+    "standard": {
+      "narrative": "(150~250자) 핵심+맥락 서술",
+      "structured": "(불릿형) - 핵심\n- 요점\n- 근거",
+      "mindmap": {
+        "title": "제목",
+        "nodes": [{ "id": "n1", "label": "개념" }],
+        "edges": [{ "from": "root", "to": "n1" }]
+      },
+      "selfTest": {
+        "passScore": 80,
+        "questions": [{ "q": "질문1?", "a": "답변1" }]
+      }
+    },
+    "detailed": {
+      "narrative": "(300~500자) 개념+논리+예시+근거 상세 서술",
+      "structured": "(불릿형) - 개념\n- 논리\n- 예시\n- 정리",
+      "mindmap": {
+        "title": "상세 제목",
+        "nodes": [{ "id": "n1", "label": "개념" }],
+        "edges": [{ "from": "root", "to": "n1" }]
+      },
+      "selfTest": {
+        "passScore": 80,
+        "questions": [{ "q": "질문1?", "a": "답변1" }]
+      }
     }
-  ]
+  }
 }
 
-[작성 규칙]
-- 모든 필드는 반드시 존재해야 합니다(빈 문자열/빈 배열이라도).
-- summary.simple/detailed/technical 은 서로 다른 깊이로 작성하세요.
-- structure.bullets는 문장형이 아니라 "핵심 요약 불릿"으로.
-- structure.terms는 입력에서 중요한 용어 5~15개.
-- mindmap.nodes는 8~20개, edges는 root에서 뻗는 형태가 기본(필요시 2단계).
-- pointMap은 학습용 개념 맵 (mindmap과 유사하지만 importance 필드 포함).
-- 길이: simple < detailed < technical.
+[필수 규칙]
+1. 모든 필드 존재(빈 문자열/빈 배열이라도)
+2. simple < standard < detailed 순으로 내용 깊이 증가
+3. mindmap: 각 수준별로 최소 5개 노드, 4개 에지
+4. selfTest: 각 수준별로 최소 5문항(q는 질문, a는 정답)
+5. narrative는 문장형, structured는 불릿형
+6. passScore는 80 고정
 
 [입력 텍스트]
 ${text}
@@ -307,50 +432,38 @@ ${text}
     if (isMockEnabled(c)) {
       console.log('[MOCK MODE] Using mock data instead of Gemini API');
       
-      // Mock 데이터: 실제 Gemini 응답과 동일한 구조
+      // ✅ PATCH A: Mock 데이터도 3-level × 4-mode 스키마로 통일
       const mockData = {
         summary: {
-          simple: text.slice(0, Math.floor(text.length * 0.5)) + '...',
-          detailed: text.slice(0, Math.floor(text.length * 0.6)) + '...',
-          technical: text.slice(0, Math.floor(text.length * 0.7)) + '...'
-        },
-        structure: {
-          mainTopic: '입력된 텍스트의 핵심 주제',
-          subTopics: ['주요 개념 1', '주요 개념 2', '주요 개념 3']
-        },
-        pointMap: [
-          {
-            id: 'node-1',
-            concept: '중심 개념',
-            definition: text.slice(0, 50) + '...',
-            importance: 'high',
-            relatedConcepts: ['관련 개념 A', '관련 개념 B']
+          simple: {
+            narrative: text.slice(0, 100) + '...',
+            structured: '- 핵심 요약\n- 주요 포인트',
+            mindmap: { title: '간단 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
+            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
           },
-          {
-            id: 'node-2',
-            concept: '하위 개념 1',
-            definition: '첫 번째 하위 개념에 대한 설명',
-            importance: 'medium',
-            relatedConcepts: ['중심 개념', '하위 개념 2']
+          standard: {
+            narrative: text.slice(0, 200) + '...',
+            structured: '- 핵심 요약\n- 주요 포인트\n- 근거',
+            mindmap: { title: '표준 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
+            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
           },
-          {
-            id: 'node-3',
-            concept: '하위 개념 2',
-            definition: '두 번째 하위 개념에 대한 설명',
-            importance: 'medium',
-            relatedConcepts: ['중심 개념', '하위 개념 1']
+          detailed: {
+            narrative: text.slice(0, 300) + '...',
+            structured: '- 개념\n- 논리\n- 예시\n- 정리',
+            mindmap: { title: '상세 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
+            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
           }
-        ]
+        }
       };
       
-      // 캐시에 저장
-      await setCache(db, cacheKey, effectiveUserId, mockData);
+      const normalized = normalizeMatrix(mockData, text);
+      await setCache(db, cacheKey, effectiveUserId, normalized);
       
       return c.json({
         ok: true,
         cached: false,
-        mock: true, // Mock 데이터임을 표시
-        data: mockData
+        mock: true,
+        data: normalized
       });
     }
 
@@ -402,7 +515,7 @@ JSON 스키마:
           {
             parts: [
               {
-                text: MATRIX_JSON_SCHEMA_PROMPT
+                text: MATRIX_SCHEMA_PROMPT
               }
             ]
           }
@@ -469,9 +582,9 @@ JSON 스키마:
       
       parsedData = JSON.parse(cleanedText)
 
-      // 필수 필드 검증
-      if (!parsedData.summary || !parsedData.structure || !parsedData.pointMap) {
-        throw new Error('필수 필드 누락: summary, structure, pointMap')
+      // ✅ PATCH A: 기본 필드만 검증 (normalize가 보정할 것)
+      if (!parsedData.summary) {
+        throw new Error('필수 필드 누락: summary')
       }
 
     } catch (parseError) {
@@ -486,23 +599,17 @@ JSON 스키마:
       }, 500)
     }
 
-    // 서버 측 길이 강제 (상한선 초과 시 문맥 단위로 절단)
-    const sSimple = safeString(parsedData.summary.simple)
-    const sDetailed = safeString(parsedData.summary.detailed)
-    const sTechnical = safeString(parsedData.summary.technical)
-
-    parsedData.summary.simple = enforceMax(sSimple, targets.r50.max)
-    parsedData.summary.detailed = enforceMax(sDetailed, targets.r60.max)
-    parsedData.summary.technical = enforceMax(sTechnical, targets.r70.max)
+    // ✅ PATCH A: Normalize to standard schema (3-level × 4-mode)
+    const normalized = normalizeMatrix(parsedData, text)
 
     // ✅ 캐시에 저장
-    await setCache(db, cacheKey, effectiveUserId, parsedData)
-    console.log('[CACHE SET] Saved response for', cacheKey.slice(0, 16))
+    await setCache(db, cacheKey, effectiveUserId, normalized)
+    console.log('[CACHE SET] Saved normalized response for', cacheKey.slice(0, 16))
 
     return c.json({
       ok: true,
       cached: false,
-      data: parsedData
+      data: normalized
     })
 
   } catch (error) {
@@ -878,7 +985,7 @@ app.get('/', (c) => {
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
         <script src="/static/result-controls-delegate.js"></script>
-        <script src="/static/result-render-fix.js"></script>
+        <script src="/static/result-content-v2.js"></script>
     </body>
     </html>
   `)
