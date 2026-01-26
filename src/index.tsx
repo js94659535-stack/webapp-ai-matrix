@@ -814,10 +814,14 @@ app.get('/', (c) => {
             <!-- Views will be rendered here -->
         </div>
 
-        <!-- ✅ PATCH는 app.js보다 먼저 로드 (init()의 1차 호출까지 차단하려면 필수) -->
+        <!-- ⚠️ PATCH 스크립트 임시 비활성화 (초기화 문제 디버깅용) -->
+        <!--
         <script src="/static/matrix-dedupe-patch.js"></script>
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
+        -->
+        
+        <!-- ✅ app.js만 로드 (순수 상태 테스트) -->
         <script src="/static/app.js"></script>
     </body>
     </html>
