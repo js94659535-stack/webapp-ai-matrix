@@ -817,6 +817,7 @@ app.get('/', (c) => {
         <!-- ✅ PATCH는 app.js보다 먼저 로드 (init()의 1차 호출까지 차단하려면 필수) -->
         <script src="/static/matrix-dedupe-patch.js"></script>
         <script src="/static/ms-session-patch.js"></script>
+        <script src="/static/mode-switch-monitor.js"></script>
         <script src="/static/app.js"></script>
     </body>
     </html>
