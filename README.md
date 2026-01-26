@@ -381,7 +381,84 @@ async function generateQuiz(pointMap) {
 - [x] 프론트엔드에서 API 호출 통합 (Ticket 3 완료)
 - [x] Result View 안정화 및 요약 모드 UI 개선 (Ticket 4 완료)
 - [x] 학습 기록 저장 (D1) - 최소 버전 (Ticket 5 완료)
+- [x] SVG 인터랙티브 마인드맵 구현 (Ticket 7 완료)
 - [ ] Cloudflare Pages 프로덕션 배포
+
+## Ticket 7 구현 내용 (754bce3)
+
+### 🎯 목표: SVG 인터랙티브 마인드맵 - UX 대개편
+**카드 나열 → 방사형 그래프 시각화로 지식 연결 구조 가시화**
+
+### 🎨 핵심 변경사항
+
+#### 1️⃣ 기존 마인드맵 (아코디언 방식)
+- ❌ 단순 카드 나열 + 접기/펼치기
+- ❌ 관계 시각화 없음
+- ❌ 텍스트 중심의 정적 UI
+
+#### 2️⃣ 신규 마인드맵 (SVG 인터랙티브 그래프)
+- ✅ **방사형 레이아웃**: 중앙 핵심 개념에서 가지가 확산
+- ✅ **노드-링크 시각화**: SVG circle + path로 관계 표현
+- ✅ **인터랙션**: 클릭/호버 시 연결된 노드 강조
+- ✅ **하단 상세 패널**: 노드 클릭 시 정의/관련 개념 표시
+- ✅ **수준별 동적 확장**: Level 탭(brief/standard/detail) 연동
+  - **brief**: 중앙 + high 노드만
+  - **standard**: 중앙 + high + medium 노드
+  - **detail**: 모든 노드 + 관계선 풍부
+
+### 🔧 구현 기술
+
+#### A. SVG 렌더링 엔진
+```javascript
+// 1. safeText(): XSS 방어 (innerHTML 금지, textContent만)
+// 2. buildMindmapGraph(): pointMap → nodes/links 변환
+// 3. radialLayout(): 방사형 배치 + 충돌 완화 알고리즘
+// 4. renderMindmapSVG(): SVG DOM 생성 + 이벤트 바인딩
+```
+
+#### B. 레이아웃 알고리즘
+- **방사형 배치**: 중앙 노드 고정, 1링/2링 자동 배치
+- **중요도 기반 크기**: high(38px) > medium(32px) > low(26px)
+- **충돌 완화**: 반발력 + 링크 스프링 + 충돌 해결 (90 iterations)
+- **곡선 베지어**: 연결선을 곡선으로 표현 (Q 커맨드)
+
+#### C. 인터랙션 시스템
+- **hover**: 노드/링크 강조, 비연결 노드 opacity 감소
+- **click**: 선택 노드 하이라이트(노란색 stroke), 하단 패널 업데이트
+- **neighbor highlighting**: 선택/호버 노드와 연결된 노드/링크 강조
+
+### 📦 새로운 함수 목록
+- `safeText(s)`: 안전한 텍스트 처리
+- `importanceScore(imp)`: 중요도 → 숫자 변환
+- `slugId(prefix, s)`: 안정적 ID 생성
+- `buildMindmapGraph(pointMap, level)`: 그래프 구축
+- `radialLayout(graph, opts)`: 방사형 배치
+- `relaxLayout(nodes, links, opts)`: 충돌 완화
+- `renderMindmapSVG(mountEl, graph, uiState)`: SVG 렌더링
+
+### 🔒 불변조건 준수
+- ✅ STTManager 변경 없음
+- ✅ NavigationManager 변경 없음
+- ✅ 5개 view 구조 유지 (home/input/processing/result/quiz)
+- ✅ API 스키마 변경 없음 (matrix, quiz)
+- ✅ 기존 summary/structure 모드 유지
+
+### ✅ Level 탭 연동 테스트
+1. ✅ **brief**: 중앙 + high 노드만 표시
+2. ✅ **standard**: 중앙 + high + medium 노드 표시
+3. ✅ **detail**: 모든 노드 + relatedConcepts 링크 풍부
+4. ✅ 탭 전환 시 마인드맵 즉시 재렌더링
+
+### 📊 변경 통계
+- **파일**: `public/static/app.js`
+- **변경량**: 521 insertions(+), 85 deletions(-)
+- **핵심 교체**: 아코디언 UI (85줄) → SVG 엔진 (521줄)
+
+### 🎯 UX 개선 효과
+- **시각적 명확성**: 지식 간 연결 구조 즉시 파악
+- **인터랙티브성**: 클릭/호버로 탐색 가능
+- **수준별 필터링**: Level 탭으로 복잡도 조절
+- **학습 효율성**: 텍스트 나열 → 관계 중심 학습
 
 ## 문의
 문제 발생 시 콘솔 로그 및 API 응답 에러 확인:
