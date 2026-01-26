@@ -89,3 +89,6 @@ export type ExamEngineData = {
     version: string
   }
 }
+
+// 9) 엔진 라우터 타입
+export type EngineRouterFn = (req: EngineRequest) => Promise<EngineResponse>

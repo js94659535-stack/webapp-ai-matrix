@@ -106,7 +106,7 @@
 
     const run = async (retryOnce) => {
       // ✅ 호출 스택 추적: "누가 중복 호출하는지" 콘솔에서 바로 확인
-      console.groupCollapsed('%c[MATRIX-DEDUPE] POST /api/engine (summary) call', 'color:orange;font-weight:bold;font-size:14px;');
+      console.groupCollapsed('%c[MATRIX-DEDUPE] EngineRouter.runSummary() call', 'color:orange;font-weight:bold;font-size:14px;');
       console.log('Time:', new Date().toISOString());
       console.log('UserId:', userId);
       console.log('Text length:', text.length);
@@ -114,8 +114,10 @@
       console.trace('Call stack:');
       console.groupEnd();
 
-      // ✅ 통합 엔진 API 호출 (summary 엔진)
-      const engineResponse = await window.callEngineAPI('summary', text, { userId });
+      // ✅ EngineRouter를 통한 summary 엔진 호출
+      const engineResponse = window.engineRouter 
+        ? await window.engineRouter.runSummary(text, 'standard')
+        : await window.callEngineAPI('summary', text, { userId });
 
       if (!engineResponse.ok) {
         const error = engineResponse.error || {};
