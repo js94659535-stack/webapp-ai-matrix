@@ -363,13 +363,23 @@ function importanceScore(imp) {
   return 1;
 }
 
-// id 생성(안정적)
+// 간단 해시(고정 ID 생성용)
+function hashStr(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) {
+    h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h).toString(36);
+}
+
+// id 생성(안정적, 해시 기반)
 function slugId(prefix, s) {
   const base = safeText(s).toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '-')  // 유니코드 문자/숫자만 남기고 -
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
-  return `${prefix}-${base || 'x'}-${Math.random().toString(36).slice(2, 7)}`;
+  const hash = hashStr(s);
+  return `${prefix}-${base || 'x'}-${hash}`;
 }
 
 // [B] pointMap -> graph(nodes, links)
@@ -1020,56 +1030,76 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     return { x: sp.x, y: sp.y };
   }
 
-  // drag pan
+  // drag pan - 개선된 pan 조건
   svg.addEventListener('mousedown', (e) => {
-    // 좌클릭만, 노드 클릭과 충돌 방지: 빈 영역에서만 pan하도록 (target이 svg 자체 or gTooltip)
-    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
-    const isBackground = (tag === 'svg' || tag === 'rect'); // rect는 tooltip 배경이지만 위에서 막아도 됨
-    if (e.button !== 0) return;
-
-    // 노드 위에서는 pan 시작하지 않게
-    if (!isBackground) return;
-
+    if (e.button !== 0) return; // 좌클릭만
+    
+    // Pan 조건 개선: 노드의 circle/text만 차단, 링크/배경/hitArea는 허용
+    const target = e.target;
+    const nodeGroup = target.closest('.mindmap-node-group');
+    
+    // 노드의 circle이나 text 위에서는 pan 차단 (hitArea는 허용)
+    if (nodeGroup && (target.tagName === 'circle' || target.tagName === 'text')) {
+      return;
+    }
+    
     isPanning = true;
     panStart = { x: e.clientX, y: e.clientY, tx: viewState.tx, ty: viewState.ty };
     hideTooltip();
   });
 
-  window.addEventListener('mousemove', (e) => {
+  // window 이벤트 누적 방지: 기존 핸들러 제거
+  if (uiState._mmMove) {
+    window.removeEventListener('mousemove', uiState._mmMove);
+    delete uiState._mmMove;
+  }
+  if (uiState._mmUp) {
+    window.removeEventListener('mouseup', uiState._mmUp);
+    delete uiState._mmUp;
+  }
+
+  const mmMove = (e) => {
     if (!isPanning) return;
     const dx = e.clientX - panStart.x;
     const dy = e.clientY - panStart.y;
     viewState.tx = panStart.tx + dx;
     viewState.ty = panStart.ty + dy;
     applyTransform();
-  });
+  };
 
-  window.addEventListener('mouseup', () => {
+  const mmUp = () => {
     isPanning = false;
-  });
+  };
 
-  // wheel zoom (cursor anchored)
+  window.addEventListener('mousemove', mmMove);
+  window.addEventListener('mouseup', mmUp);
+  
+  // 핸들러 참조 저장
+  uiState._mmMove = mmMove;
+  uiState._mmUp = mmUp;
+
+  // wheel zoom (cursor anchored - 개선된 커서 중심 확대/축소)
   svg.addEventListener('wheel', (e) => {
     e.preventDefault();
     const delta = Math.sign(e.deltaY);
-
-    const zoomFactor = (delta > 0) ? 0.92 : 1.08;
-    const nextScale = Math.min(2.2, Math.max(0.6, viewState.scale * zoomFactor));
-
-    // 커서 위치 기준 줌: (cursor point) 고정
-    const before = clientToSvgPoint(e.clientX, e.clientY);
-
-    // scale 적용 후의 변환을 맞추기 위해 tx/ty 조정
-    const scaleRatio = nextScale / viewState.scale;
-    viewState.scale = nextScale;
-
-    // translate를 cursor 기준으로 보정
-    // gViewport 좌표계에서 before를 유지하도록 tx/ty 조정:
-    // newTx = before.x - (before.x - oldTx) * scaleRatio
-    // viewState.tx,ty는 screen-space translate처럼 쓰고 있으므로 간단 근사:
-    viewState.tx = viewState.tx * scaleRatio + (1 - scaleRatio) * 0;
-    viewState.ty = viewState.ty * scaleRatio + (1 - scaleRatio) * 0;
-
+    const zoomFactor = delta > 0 ? 0.92 : 1.08;
+    const newScale = Math.min(2.2, Math.max(0.6, viewState.scale * zoomFactor));
+    
+    if (newScale === viewState.scale) return;
+    
+    // 커서 위치를 SVG 좌표계로 변환
+    const p = clientToSvgPoint(e.clientX, e.clientY);
+    // 월드 좌표(실제 노드 위치)에서 커서가 가리키는 점
+    const worldX = (p.x - viewState.tx) / viewState.scale;
+    const worldY = (p.y - viewState.ty) / viewState.scale;
+    
+    // 스케일 적용
+    viewState.scale = newScale;
+    
+    // translate를 조정하여 커서 위치를 고정
+    viewState.tx = p.x - worldX * viewState.scale;
+    viewState.ty = p.y - worldY * viewState.scale;
+    
     applyTransform();
   }, { passive: false });
 
@@ -1627,16 +1657,17 @@ const views = {
       
       if (btnRestart) {
         btnRestart.addEventListener('click', () => {
-          appState = {
-            inputText: '',
-            matrixData: null,
-            quizData: null,
-            currentQuizIndex: 0,
-            quizAnswers: [],
-            summaryLevel: 'standard',
-            displayMode: 'summary',
-            expandedNodes: new Set()
-          };
+          // 불변조건: appState 객체 재할당 금지, 필드만 리셋
+          appState.inputText = '';
+          appState.matrixData = null;
+          appState.quizData = null;
+          appState.currentQuizIndex = 0;
+          appState.quizAnswers = [];
+          appState.summaryLevel = 'standard';
+          appState.displayMode = 'summary';
+          appState.expandedNodes = new Set();
+          appState.selectedMindmapNodeId = null;
+          delete appState._mindmapViewState;
           navManager.navHome();
         });
       }
