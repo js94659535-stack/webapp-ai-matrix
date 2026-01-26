@@ -172,10 +172,11 @@ class STTManager {
     // 재시작 제어
     this._restartTimer = null;
     this._lastStartAt = 0;
-    this._shouldAutoRestart = false;
+    this._shouldAutoRestart = false; // ✅ 기본 OFF (권한 루프 방지)
     
     // 권한 캐싱 (모바일 반복 방지)
     this._permissionGranted = false;
+    this._micPrimed = false; // ✅ 마이크 프라이밍 플래그
     this._isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   }
 
@@ -210,7 +211,8 @@ class STTManager {
       return false;
     }
 
-    if (true) {
+    // ✅ 전역 단일 인스턴스만 생성 (재생성 금지)
+    if (!this.recognition) {
       this.initialized = true;
       this.recognition = new SR();
       this.recognition.continuous = true;
@@ -304,9 +306,11 @@ class STTManager {
       this.recognition.onend = () => {
         console.log('[STT] Recognition ended, isRecording:', this.isRecording);
         
-        // ✅ stop()으로 껐거나 shouldAutoRestart가 false면 재시작 금지
+        // ✅ 기본 OFF: 자동 재시작 금지 (켤 때만 ON)
         if (!this.isRecording || !this._shouldAutoRestart) {
-          console.log('[STT] Not restarting (stopped or disabled)');
+          console.log('[STT] Auto-restart disabled or stopped');
+          this.isRecording = false;
+          this._setStatus('🎤 녹음이 종료되었습니다.');
           return;
         }
 
@@ -356,33 +360,45 @@ class STTManager {
     }
   }
 
+  // ✅ primeMicOnce: 모바일 권한 반복 방지 (1회만)
+  async _primeMicOnce() {
+    if (this._micPrimed) return Promise.resolve();
+    
+    if (this._isMobile) {
+      try {
+        console.log('[STT] Priming microphone (one-time)...');
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(track => track.stop()); // 즉시 해제
+        this._micPrimed = true;
+        this._permissionGranted = true;
+        console.log('[STT] Microphone primed successfully');
+        return Promise.resolve();
+      } catch (err) {
+        console.error('[STT] Permission denied:', err);
+        this._setStatus('🚫 마이크 권한이 필요합니다. 브라우저 설정에서 허용해주세요.', true);
+        return Promise.reject(err);
+      }
+    }
+    
+    this._micPrimed = true;
+    return Promise.resolve();
+  }
+
   async start() {
     if (!this.recognition || this.isRecording) return;
 
     console.log('[STT] Start requested, isMobile:', this._isMobile);
 
-    // ✅ 모바일: 권한 사전 체크 (반복 요청 방지)
-    if (this._isMobile && !this._permissionGranted) {
-      try {
-        console.log('[STT] Requesting microphone permission...');
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        stream.getTracks().forEach(track => track.stop()); // 즉시 해제
-        this._permissionGranted = true;
-        console.log('[STT] Permission granted');
-      } catch (err) {
-        console.error('[STT] Permission denied:', err);
-        this._setStatus('🚫 마이크 권한이 필요합니다. 브라우저 설정에서 허용해주세요.', true);
-        return;
-      }
+    // ✅ 마이크 프라이밍 (1회만)
+    try {
+      await this._primeMicOnce();
+    } catch (err) {
+      return; // 권한 거부 시 중단
     }
 
-    // 현재 커서 위치 저장
-    this.cursorPosition = this.textarea.selectionStart;
-    this.isRecording = true;
-    this.interimText = '';
-    this._finalTextLength = 0;
-    this._finalResultCache.clear(); // 중복 캐시 초기화
-
+    // ✅ 자동 재시작 OFF (기본값)
+    this._shouldAutoRestart = false;
+    
     this._setStatus('🎤 인식 준비 중...');
     this._safeStart();
   }
@@ -392,6 +408,7 @@ class STTManager {
 
     console.log('[STT] Stop requested');
     this.isRecording = false;
+    this._shouldAutoRestart = false; // ✅ 재시작 금지
 
     if (this._restartTimer) {
       clearTimeout(this._restartTimer);
