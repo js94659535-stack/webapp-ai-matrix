@@ -2353,14 +2353,15 @@ const views = {
       const structure = data.structure || {};
       const pointMap = data.pointMap || [];
       
-      // ✅ PATCH B-v2: 단일 렌더링 함수 사용 (3-level × 4-mode 스키마)
+      // ✅ 렌더 엔트리포인트 단일화: MS_renderResultBody만 사용
       let contentHTML = '';
-      
       if (typeof window.MS_renderResultBody === 'function') {
         contentHTML = window.MS_renderResultBody(data);
+      } else if (typeof window.__renderResultContent === 'function') {
+        // (과거 호환) alias
+        contentHTML = window.__renderResultContent(data);
       } else {
-        // Fallback: 패치 로드 전
-        contentHTML = '<div class="text-gray-500 text-center py-8">렌더링 패치를 로딩 중입니다...</div>';
+        contentHTML = '<div class="text-gray-500 text-center py-8">결과 렌더러가 로드되지 않았습니다 (MS_renderResultBody 없음)</div>';
       }
       
       return `

@@ -1,199 +1,73 @@
-/* =========================================================
+(function () {
+  /* =========================================================
    ONE-BLOCK PATCH: ENGINE ROUTER (Frontend)
    목표: 백엔드 EngineRouter와 동일한 인터페이스 제공
    ========================================================= */
-(function() {
-  if (window.__ENGINE_ROUTER__) return;
-  window.__ENGINE_ROUTER__ = true;
 
   // ✅ 유저ID 공급원 통일 (세션 패치가 있으면 그걸 우선)
   function getUserIdSafe() {
-    // 1) msSession에서 userId 가져오기 (세션 우선)
-    if (window.msSession?.getUserId) {
-      const sessionId = window.msSession.getUserId();
-      if (sessionId) return sessionId;
-    }
-
-    // 2) appState에서 userId 가져오기
-    if (window.appState?.userId) {
-      return window.appState.userId;
-    }
-
-    // 3) localStorage 폴백
-    const localId = localStorage.getItem('userId');
-    if (localId) return localId;
-
-    // 4) 기본값: anonymous
-    return 'anonymous';
+    try {
+      if (window.msSession && typeof window.msSession.getUserId === 'function') {
+        return window.msSession.getUserId();
+      }
+    } catch (e) {}
+    try {
+      if (window.appState && window.appState.userId) return window.appState.userId;
+    } catch (e) {}
+    // fallback: localStorage
+    try {
+      return localStorage.getItem('ms_userId') || '';
+    } catch (e) {}
+    return '';
   }
 
-  /**
-   * EngineRouter 클래스 (Frontend)
-   * - 요약/개념/평가 엔진을 동일한 호출 방식으로 연결
-   * - callEngineAPI를 래핑하여 편의 메서드 제공
-   */
   class EngineRouter {
-    constructor() {
-      if (!window.callEngineAPI) {
-        console.error('[EngineRouter] callEngineAPI not found');
-      }
-    }
+    constructor() {}
 
-    /**
-     * 엔진 실행
-     * @param {object} req - EngineRequest { kind, text, mode?, viewType?, options? }
-     * @returns {Promise<object>} - EngineResponse
-     */
     async run(req) {
-      if (!window.callEngineAPI) {
-        return {
-          ok: false,
-          error: {
-            code: 'ENGINE_API_NOT_AVAILABLE',
-            message: 'callEngineAPI가 로드되지 않았습니다'
-          }
-        };
-      }
-
-      // ✅ userId 자동 첨부 (없으면 getUserIdSafe로 획득)
+      // req: { kind, text, options }
       const options = req.options || {};
-      if (!options.userId) {
-        options.userId = getUserIdSafe();
-      }
-
-      console.log('[EngineRouter] Running engine:', req.kind, {
-        textLength: req.text?.length,
-        mode: req.mode,
-        viewType: req.viewType,
-        userId: options.userId
-      });
-
-      const startTime = Date.now();
-
-      try {
-        const response = await window.callEngineAPI(req.kind, req.text, {
-          mode: req.mode,
-          viewType: req.viewType,
-          ...options
-        });
-
-        const elapsedMs = Date.now() - startTime;
-
-        console.log('[EngineRouter] Engine response:', {
-          ok: response.ok,
-          elapsedMs,
-          cached: response.meta?.cached,
-          mock: response.meta?.mock
-        });
-
-        return response;
-      } catch (error) {
-        console.error('[EngineRouter] Engine error:', error);
-
-        return {
-          ok: false,
-          error: {
-            code: 'ENGINE_EXECUTION_ERROR',
-            message: error instanceof Error ? error.message : '알 수 없는 오류'
-          },
-          meta: {
-            elapsedMs: Date.now() - startTime
-          }
-        };
-      }
+      // ✅ userId 자동 첨부 (호출자에서 안 넣어도 안전)
+      if (!options.userId) options.userId = getUserIdSafe();
+      return window.callEngineAPI(req.kind, req.text, options);
     }
 
-    /**
-     * Summary 엔진 실행
-     * @param {string} text - 입력 텍스트
-     * @param {string} mode - 요약 모드 ('simple' | 'standard' | 'detail')
-     * @param {object} options - 추가 옵션 (userId 등)
-     * @returns {Promise<object>}
-     */
-    async runSummary(text, mode = 'standard', options = {}) {
-      return this.run({
-        kind: 'summary',
-        text,
-        mode,
-        options
-      });
+    // ✅ mode는 서버가 "항상 3레벨 생성"이면 사실상 렌더 선택용.
+    // 여기서는 options에 유지하되, 프론트는 재호출 없이 탭 전환이 원칙.
+    async runSummary(text, mode, options) {
+      return this.run({ kind: 'summary', text, options: { ...(options || {}), mode: mode || 'standard' } });
     }
 
-    /**
-     * Concept 엔진 실행
-     * @param {string} text - 입력 텍스트
-     * @param {object} options - 추가 옵션 (userId 등)
-     * @returns {Promise<object>}
-     */
-    async runConcept(text, options = {}) {
-      return this.run({
-        kind: 'concept',
-        text,
-        options
-      });
+    async runConcept(text, options) {
+      return this.run({ kind: 'concept', text, options: options || {} });
     }
 
-    /**
-     * Exam 엔진 실행
-     * @param {string} text - 입력 텍스트
-     * @param {object} options - 추가 옵션 (userId 등)
-     * @returns {Promise<object>}
-     */
-    async runExam(text, options = {}) {
-      return this.run({
-        kind: 'exam',
-        text,
-        options
-      });
+    async runExam(text, options) {
+      return this.run({ kind: 'exam', text, options: options || {} });
     }
 
-    /**
-     * 여러 엔진 순차 실행
-     * @param {string} text - 입력 텍스트
-     * @param {string[]} engines - 엔진 종류 배열 ['summary', 'concept', 'exam']
-     * @param {object} options - 공통 옵션 (userId 등)
-     * @returns {Promise<object[]>} - 각 엔진의 응답 배열
-     */
-    async runMultiple(text, engines, options = {}) {
-      console.log('[EngineRouter] Running multiple engines:', engines);
-      
-      const results = [];
+    async runMultiple(text, engines) {
+      const out = [];
       for (const kind of engines) {
-        const result = await this.run({ kind, text, options });
-        results.push({ kind, result });
+        if (kind === 'summary') out.push({ kind, result: await this.runSummary(text, 'standard') });
+        else if (kind === 'concept') out.push({ kind, result: await this.runConcept(text) });
+        else if (kind === 'exam') out.push({ kind, result: await this.runExam(text) });
+        else out.push({ kind, result: { ok: false, error: { message: 'Unknown engine kind' } } });
       }
-      
-      return results;
+      return out;
     }
 
-    /**
-     * 여러 엔진 병렬 실행
-     * @param {string} text - 입력 텍스트
-     * @param {string[]} engines - 엔진 종류 배열
-     * @param {object} options - 공통 옵션 (userId 등)
-     * @returns {Promise<object[]>} - 각 엔진의 응답 배열
-     */
-    async runParallel(text, engines, options = {}) {
-      console.log('[EngineRouter] Running parallel engines:', engines);
-      
-      const promises = engines.map(kind => 
-        this.run({ kind, text, options })
-          .then(result => ({ kind, result }))
-      );
-      
-      return Promise.all(promises);
+    async runParallel(text, engines) {
+      const tasks = engines.map((kind) => {
+        if (kind === 'summary') return Promise.resolve(this.runSummary(text, 'standard')).then((r) => ({ kind, result: r }));
+        if (kind === 'concept') return Promise.resolve(this.runConcept(text)).then((r) => ({ kind, result: r }));
+        if (kind === 'exam') return Promise.resolve(this.runExam(text)).then((r) => ({ kind, result: r }));
+        return Promise.resolve({ kind, result: { ok: false, error: { message: 'Unknown engine kind' } } });
+      });
+      return Promise.all(tasks);
     }
   }
 
-  // 전역 인스턴스 생성
   window.engineRouter = new EngineRouter();
-  
   console.log('[ENGINE-ROUTER] Loaded - window.engineRouter available');
-  console.log('[ENGINE-ROUTER] Available methods:');
-  console.log('  - engineRouter.run(req)');
-  console.log('  - engineRouter.runSummary(text, mode?)');
-  console.log('  - engineRouter.runConcept(text)');
-  console.log('  - engineRouter.runExam(text)');
-  console.log('  - engineRouter.runMultiple(text, engines[])');
-  console.log('  - engineRouter.runParallel(text, engines[])');
 })();

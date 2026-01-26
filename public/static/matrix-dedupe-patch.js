@@ -114,10 +114,13 @@
       console.trace('Call stack:');
       console.groupEnd();
 
-      // ✅ EngineRouter를 통한 summary 엔진 호출 (userId 포함)
+      // ✅ userId 옵션을 반드시 전달 (EngineRouter가 자동 첨부해도 여기서 명시해두면 안전)
+      const opts = { userId };
+
+      // ✅ EngineRouter를 통한 summary 엔진 호출
       const engineResponse = window.engineRouter 
-        ? await window.engineRouter.runSummary(text, 'standard', { userId })
-        : await window.callEngineAPI('summary', text, { userId });
+        ? await window.engineRouter.runSummary(text, 'standard', opts)
+        : await window.callEngineAPI('summary', text, opts);
 
       if (!engineResponse.ok) {
         const error = engineResponse.error || {};

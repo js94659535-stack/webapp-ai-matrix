@@ -1104,15 +1104,19 @@ app.get('/', (c) => {
         <script src="/static/input-core.js"></script>
         <script src="/static/stt-manager.js"></script>
         
-        <!-- ✅ ENGINE SYSTEM: 통합 엔진 API -->
+        <!-- ✅ ENGINE SYSTEM: 통합 엔진 API (EngineRouter가 의존) -->
         <script src="/static/engine-api-client.js"></script>
         <script src="/static/engine-router.js"></script>
         
-        <!-- ✅ RESULT UI SYSTEM: 결과 화면 상태 관리 -->
+        <!-- ✅ RESULT UI SYSTEM: result-content가 의존 -->
         <script src="/static/result-ui.js"></script>
         
         <!-- ✅ BOOTSTRAP SAFE ORDER: app.js 먼저, PATCH는 나중에 -->
         <script src="/static/app.js"></script>
+        
+        <!-- ✅ RESULT RENDER ENTRY: MS_renderResultBody 제공(엔트리포인트 단일화) -->
+        <script src="/static/result-content-v2.js"></script>
+        
         <script src="/static/matrix-dedupe-patch.js"></script>
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>

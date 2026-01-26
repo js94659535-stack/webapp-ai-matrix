@@ -1,59 +1,71 @@
-/* =========================================================
-   ONE-BLOCK PATCH: RESULT CONTENT v3 (ResultUI 통합)
-   목표: ResultUI 클래스 기반으로 렌더링
-   ========================================================= */
 (function() {
   if (window.__MS_RESULT_RENDER_V3__) return;
   window.__MS_RESULT_RENDER_V3__ = true;
 
-  /**
-   * MS_renderResultBody - ResultUI 기반 렌더링
-   * - appState에서 mode/viewType 읽어서 ResultUI에 설정
-   * - ResultUI.render()로 렌더링
-   */
+  // ✅ state 키 통일
+  // appState.summaryLevel: brief | standard | detail
+  // ResultUI.mode: simple | standard | detail
+  function mapLevelToMode(levelKey) {
+    const map = { brief: 'simple', standard: 'standard', detail: 'detail' };
+    return map[levelKey] || 'standard';
+  }
+
+  // ✅ viewType 통일
+  // appState.displayMode: summary | structure | mindmap | selftest
+  // ResultUI.viewType: narrative | structured | mindmap | selftest
+  function mapDisplayToView(displayMode) {
+    const map = { summary: 'narrative', structure: 'structured', mindmap: 'mindmap', selftest: 'selftest' };
+    return map[displayMode] || 'narrative';
+  }
+
+  // ✅ (중요) 데이터 pack 키도 simple/standard/detail로 통일해서 ResultUI에서 선택 가능하게
+  // 과거 키(detailed/technical) 방어용 alias를 여기서만 처리(내부 표준은 simple/standard/detail)
+  function normalizeSummaryKeys(summary) {
+    const s = summary || {};
+    const out = {
+      simple: s.simple || s.brief || '',
+      standard: s.standard || s.detailed || '',
+      detail: s.detail || s.technical || ''
+    };
+    // 비어있으면 단계별 fallback
+    if (!out.standard) out.standard = out.simple || '';
+    if (!out.detail) out.detail = out.standard || out.simple || '';
+    return out;
+  }
+
   window.MS_renderResultBody = function(data) {
     if (!window.resultUI) {
       console.error('[MS_RENDER_V3] ResultUI not available');
       return '<div class="text-center py-12 text-red-500">ResultUI가 로드되지 않았습니다</div>';
     }
 
-    // appState에서 현재 상태 가져오기
-    const levelKey = window.appState?.summaryLevel || 'standard'; // 'brief' | 'standard' | 'detail'
-    const modeKey = window.appState?.displayMode || 'summary';    // 'summary' | 'structure' | 'mindmap' | 'selftest'
-
-    // levelKey 매핑 (brief → simple, detail → detail)
-    const modeMap = {
-      brief: 'simple',
-      standard: 'standard',
-      detail: 'detail'
-    };
-
-    // modeKey 매핑 (summary → narrative, structure → structured, etc)
-    const viewTypeMap = {
-      summary: 'narrative',
-      structure: 'structured',
-      mindmap: 'mindmap',
-      selftest: 'selftest'
-    };
-
-    const mode = modeMap[levelKey] || 'standard';
-    const viewType = viewTypeMap[modeKey] || 'narrative';
+    const levelKey = window.appState?.summaryLevel || 'standard';
+    const displayMode = window.appState?.displayMode || 'summary';
+    const mode = mapLevelToMode(levelKey);
+    const viewType = mapDisplayToView(displayMode);
 
     console.log('[MS_RENDER_V3] Rendering with:', { 
-      levelKey, 
-      modeKey, 
+      levelKey,
+      displayMode,
       mode, 
       viewType,
       dataExists: !!data
     });
 
-    // ResultUI에 상태 설정
+    // ✅ 데이터 키 표준화(한 곳에서만 alias 처리)
+    if (data && data.summary) {
+      data.summary = normalizeSummaryKeys(data.summary);
+    }
+
     window.resultUI.setMode(mode);
     window.resultUI.setViewType(viewType);
-
-    // 렌더링
     return window.resultUI.render(data);
   };
+
+  // ✅ 렌더 엔트리포인트 1개 원칙: __renderResultContent는 alias로만 남김
+  if (!window.__renderResultContent) {
+    window.__renderResultContent = (data) => window.MS_renderResultBody(data);
+  }
 
   console.log('[MS_RESULT_RENDER_V3] Loaded - using ResultUI');
 })();

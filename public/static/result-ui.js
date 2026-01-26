@@ -3,8 +3,12 @@
    목표: 탭 구조(상단: 모드 / 하단: 표현)만 담당
    ========================================================= */
 (function() {
-  if (window.__RESULT_UI__) return;
-  window.__RESULT_UI__ = true;
+  // ✅ 중복 로드 방지
+  if (window.__MS_RESULT_UI__) {
+    console.log('[RESULT-UI] already loaded, skip');
+    return;
+  }
+  window.__MS_RESULT_UI__ = true;
 
   /**
    * ResultUI 클래스 (JavaScript 버전)
@@ -259,7 +263,14 @@
 
   // 전역 인스턴스 생성
   window.ResultUI = ResultUI;
-  window.resultUI = new ResultUI();
+
+  // ✅ 전역 인스턴스 생성 보장 (MS_renderResultBody가 즉시 사용)
+  if (!window.resultUI) {
+    window.resultUI = new ResultUI();
+    console.log('[RESULT-UI] ✅ window.resultUI created');
+  } else {
+    console.log('[RESULT-UI] window.resultUI already exists');
+  }
   
   console.log('[RESULT-UI] Loaded - window.resultUI available');
   console.log('[RESULT-UI] Available methods:');
