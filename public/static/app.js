@@ -165,6 +165,7 @@ class STTManager {
     this._anchorStart = '\u2063\u2063\u2063'; // Invisible separator (INVISIBLE SEPARATOR)
     this._anchorEnd = '\u2064\u2064\u2064';   // Invisible separator (INVISIBLE SEPARATOR)
     this._anchorsInserted = false;
+    this._anchorInsertPos = null;  // ✅ [FIX 1] 앵커 삽입 위치 저장 (디버그용)
     
     // ✅ 누적 버퍼 (final은 누적, interim은 현재값으로 덮어쓰기)
     this._finalText = '';          // 확정된 텍스트 (누적)
@@ -189,10 +190,10 @@ class STTManager {
   }
 
   init(textarea) {
-    // 이미 초기화된 경우 textarea만 업데이트
+    // ✅ [FIX 7] 이미 초기화된 경우 실제 recognition 존재 여부로 반환
     if (this.initialized) {
       this.textarea = textarea;
-      return true;
+      return !!this.recognition;
     }
 
     this.textarea = textarea;
@@ -221,10 +222,10 @@ class STTManager {
       this.recognition.lang = 'ko-KR';
 
       this.recognition.onstart = () => {
-        // ✅ start() 시점에 이미 스냅샷 저장됨
+        // ✅ [FIX 1] 미정의 필드 제거, anchorInsertPos 사용
         this.isRecording = true;
         this._setStatus('🎤 인식 중...');
-        console.log('[STT] Started at cursor position:', this._cursorPosition);
+        console.log('[STT] Started. anchorInsertPos:', this._anchorInsertPos);
       };
 
       this.recognition.onresult = (event) => {
@@ -359,15 +360,15 @@ class STTManager {
   }
 
   async start() {
-    if (!this.recognition || this.isRecording) return;
+    if (!this.recognition || this.isRecording) return false;
 
     console.log('[STT] Start requested, isMobile:', this._isMobile);
 
-    // ✅ 마이크 프라이밍 (1회만)
+    // ✅ [FIX 4] 마이크 프라이밍 실패 시 false 반환
     try {
       await this._primeMicOnce();
     } catch (err) {
-      return; // 권한 거부 시 중단
+      return false; // 권한 거부 시 중단
     }
 
     // ✅ 앵커 삽입: 녹음 시작 시 커서 위치에 앵커 삽입
@@ -382,6 +383,7 @@ class STTManager {
     
     this._setStatus('🎤 인식 준비 중...');
     this._safeStart();
+    return true; // ✅ [FIX 4] 성공 반환
   }
 
   stop() {
@@ -407,6 +409,7 @@ class STTManager {
 
     this._finalText = '';
     this._interimText = '';
+    this._anchorsInserted = false; // ✅ [FIX 7] 확정
 
     this._setStatus('🎤 녹음이 종료되었습니다.');
     console.log('[STT] Stopped, anchors removed');
@@ -431,7 +434,10 @@ class STTManager {
   _insertAnchors() {
     if (this._anchorsInserted) return;
 
-    const cursorPos = this.textarea.selectionStart || this.textarea.value.length;
+    const cursorPos = (typeof this.textarea.selectionStart === 'number')
+      ? this.textarea.selectionStart
+      : this.textarea.value.length;
+
     const before = this.textarea.value.substring(0, cursorPos);
     const after = this.textarea.value.substring(cursorPos);
 
@@ -443,7 +449,18 @@ class STTManager {
     this.textarea.selectionEnd = newCursorPos;
 
     this._anchorsInserted = true;
+    this._anchorInsertPos = cursorPos; // ✅ [FIX 1] 저장
     console.log('[STT] Anchors inserted at position:', cursorPos);
+  }
+
+  // ✅ [FIX 2,3] 앵커 범위 안전 탐색 헬퍼
+  _findAnchorRange(text) {
+    const s = text.indexOf(this._anchorStart);
+    if (s === -1) return null;
+    const e = text.indexOf(this._anchorEnd, s + this._anchorStart.length);
+    if (e === -1) return null;
+    if (e < s) return null; // ✅ [FIX 3] 순서 검증
+    return { s, e };
   }
 
   // ✅ 앵커 제거: 녹음 종료 시 앵커만 제거하고 텍스트 유지
@@ -451,23 +468,25 @@ class STTManager {
     if (!this._anchorsInserted) return;
 
     const text = this.textarea.value;
-    const startIdx = text.indexOf(this._anchorStart);
-    const endIdx = text.indexOf(this._anchorEnd);
+    const range = this._findAnchorRange(text); // ✅ [FIX 3] 안전 탐색
 
-    if (startIdx === -1 || endIdx === -1) {
+    if (!range) {
       console.warn('[STT] Anchors not found during removal');
       this._anchorsInserted = false;
       return;
     }
 
     // 앵커 사이의 텍스트 추출
-    const spokenText = text.substring(startIdx + this._anchorStart.length, endIdx);
+    const spokenText = text.substring(range.s + this._anchorStart.length, range.e);
     
     // 앵커 제거하고 텍스트만 남김
-    this.textarea.value = text.substring(0, startIdx) + spokenText + text.substring(endIdx + this._anchorEnd.length);
+    this.textarea.value = 
+      text.substring(0, range.s) + 
+      spokenText + 
+      text.substring(range.e + this._anchorEnd.length);
     
     // 커서를 spoken 텍스트 끝으로 이동
-    const newCursorPos = startIdx + spokenText.length;
+    const newCursorPos = range.s + spokenText.length;
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
 
@@ -475,34 +494,41 @@ class STTManager {
     console.log('[STT] Anchors removed, spoken text preserved:', spokenText);
   }
 
-  // ✅ 앵커 구간 업데이트: spoken 텍스트를 앵커 사이에만 교체
+  // ✅ [FIX 2,3] 앵커 구간 업데이트: spoken 텍스트를 앵커 사이에만 교체
   _updateSpokenTextInAnchors(spokenText) {
+    // ✅ [FIX 2] 앵커가 없거나 유실되면 재삽입 (중복 append 금지)
     if (!this._anchorsInserted) {
-      // 앵커가 없으면 텍스트 끝에 추가
-      this.textarea.value += spokenText;
-      const newCursorPos = this.textarea.value.length;
-      this.textarea.selectionStart = newCursorPos;
-      this.textarea.selectionEnd = newCursorPos;
-      return;
+      console.warn('[STT] Anchors not inserted, reinserting...');
+      this._insertAnchors();
     }
 
     const text = this.textarea.value;
-    const startIdx = text.indexOf(this._anchorStart);
-    const endIdx = text.indexOf(this._anchorEnd);
+    const range = this._findAnchorRange(text); // ✅ [FIX 3] 안전 탐색
 
-    if (startIdx === -1 || endIdx === -1) {
-      console.warn('[STT] Anchors not found during update');
+    if (!range) {
+      console.warn('[STT] Anchors missing/corrupted. Reinserting anchors...');
+      // ✅ [FIX 2] 앵커 완전 유실/깨짐이면: 현재 커서 기준 재삽입 후 다시 시도
+      this._anchorsInserted = false;
+      this._insertAnchors();
+      const text2 = this.textarea.value;
+      const range2 = this._findAnchorRange(text2);
+      if (!range2) return; // 그래도 실패면 포기 (중복 append는 절대 금지)
+      const before2 = text2.substring(0, range2.s + this._anchorStart.length);
+      const after2 = text2.substring(range2.e);
+      this.textarea.value = before2 + spokenText + after2;
+      const newCursorPos2 = range2.s + this._anchorStart.length + spokenText.length;
+      this.textarea.selectionStart = newCursorPos2;
+      this.textarea.selectionEnd = newCursorPos2;
       return;
     }
 
-    // 앵커 사이의 텍스트만 교체
-    const before = text.substring(0, startIdx + this._anchorStart.length);
-    const after = text.substring(endIdx);
-
+    // 정상: 앵커 사이만 교체
+    const before = text.substring(0, range.s + this._anchorStart.length);
+    const after = text.substring(range.e);
     this.textarea.value = before + spokenText + after;
     
     // 커서를 spoken 텍스트 끝으로 이동 (앵커 사이)
-    const newCursorPos = startIdx + this._anchorStart.length + spokenText.length;
+    const newCursorPos = range.s + this._anchorStart.length + spokenText.length;
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
   }
@@ -1911,9 +1937,11 @@ const views = {
         console.log('[INPUT VIEW] STT not supported, record button disabled');
       }
 
-      btnRecord.addEventListener('click', () => {
+      btnRecord.addEventListener('click', async () => {
         console.log('[INPUT VIEW] Record button clicked');
-        sttManager.start();
+        const ok = await sttManager.start(); // ✅ [FIX 4] 성공 여부 확인
+        if (!ok) return; // 권한 거부 시 UI 변경 없음
+
         btnRecord.disabled = true;
         btnStop.disabled = false;
         btnRecord.classList.add('opacity-50');
@@ -2290,7 +2318,10 @@ const views = {
         const percentage = Math.round((correctCount / totalQuizzes) * 100);
         
         // PATCH 1: 세션 중복 저장 방지 (한 번만 저장)
-        const sessionKey = (appState.inputText?.slice(0,50) || '') + '__' + percentage + '__' + totalQuizzes;
+        // ✅ [FIX 6] 중복 방지 키 강화: pointMap 길이 추가
+        const pmLen = appState.matrixData?.pointMap?.length || 0;
+        const head = (appState.inputText?.slice(0,50) || '');
+        const sessionKey = `${head}__pm:${pmLen}__${percentage}__${totalQuizzes}`;
         
         if (appState._lastSavedQuizSessionKey !== sessionKey) {
           appState._lastSavedQuizSessionKey = sessionKey;
@@ -2304,7 +2335,7 @@ const views = {
                 .filter(id => id);
               
               const sessionData = {
-                sessionId: generateSessionId(),
+                sessionId: appState.currentSessionId || generateSessionId(), // ✅ [FIX 5] 기존 sessionId 재사용
                 createdAt: new Date().toISOString(),
                 inputText: appState.inputText,
                 matrixData: appState.matrixData,
