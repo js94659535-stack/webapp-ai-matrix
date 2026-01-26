@@ -1716,22 +1716,35 @@ const views = {
       </div>
     `,
     init: () => {
+      console.log('[INPUT VIEW] Initializing...');
+      
       const textarea = document.getElementById('input-text');
       const btnRecord = document.getElementById('btn-record');
       const btnStop = document.getElementById('btn-stop');
       const btnAnalyze = document.getElementById('btn-analyze');
       const statusDiv = document.getElementById('stt-status');
 
+      console.log('[INPUT VIEW] Elements found:', {
+        textarea: !!textarea,
+        btnRecord: !!btnRecord,
+        btnStop: !!btnStop,
+        btnAnalyze: !!btnAnalyze,
+        statusDiv: !!statusDiv
+      });
+
       // PATCH 3: 전역 STTManager 사용
       const supported = sttManager.init(textarea);
+      console.log('[INPUT VIEW] STT supported:', supported);
 
       if (!supported) {
         // ✅ sttManager가 이미 상태 메시지를 출력하므로, 여기서 덮어쓰지 말 것
         btnRecord.disabled = true;
         btnRecord.classList.add('opacity-50', 'cursor-not-allowed');
+        console.log('[INPUT VIEW] STT not supported, record button disabled');
       }
 
       btnRecord.addEventListener('click', () => {
+        console.log('[INPUT VIEW] Record button clicked');
         sttManager.start();
         btnRecord.disabled = true;
         btnStop.disabled = false;
@@ -1740,6 +1753,7 @@ const views = {
       });
 
       btnStop.addEventListener('click', () => {
+        console.log('[INPUT VIEW] Stop button clicked');
         sttManager.stop();
         btnRecord.disabled = false;
         btnStop.disabled = true;
@@ -1749,7 +1763,10 @@ const views = {
       });
 
       btnAnalyze.addEventListener('click', () => {
+        console.log('[INPUT VIEW] Analyze button clicked');
         const text = textarea.value.trim();
+        console.log('[INPUT VIEW] Text length:', text.length);
+        
         if (!text) {
           alert('텍스트를 입력해주세요!');
           return;
@@ -1757,8 +1774,11 @@ const views = {
         
         // 텍스트를 전역 상태에 저장
         appState.inputText = text;
+        console.log('[INPUT VIEW] Navigating to processing...');
         navManager.navTo('processing');
       });
+      
+      console.log('[INPUT VIEW] Initialization complete');
     }
   },
 
