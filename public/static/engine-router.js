@@ -6,29 +6,65 @@
 
   // ✅ 유저ID 공급원 통일 (세션 패치가 있으면 그걸 우선)
   function getUserIdSafe() {
+    // 1) msSession에서 userId 가져오기 (세션 우선)
+    if (window.msSession?.getUserId) {
+      const sessionId = window.msSession.getUserId();
+      if (sessionId) return sessionId;
+    }
+
+    // 2) appState에서 userId 가져오기
+    if (window.appState?.userId) {
+      return window.appState.userId;
+    }
+
+    // 3) localStorage 폴백 (프로젝트 내 키 혼재 대비: 여러 키 검사)
     try {
-      if (window.msSession && typeof window.msSession.getUserId === 'function') {
-        return window.msSession.getUserId();
+      const candidates = ['ms_userId', 'userId', 'mindstory_userId'];
+      for (const k of candidates) {
+        const v = localStorage.getItem(k);
+        if (v) return v;
       }
     } catch (e) {}
+
+    // 4) 비로그인 기본값: "anonymous" 금지(데이터 섞임 방지)
+    // 브라우저 단위로 고정되는 익명 ID 생성
     try {
-      if (window.appState && window.appState.userId) return window.appState.userId;
+      const key = 'ms_anon_userId';
+      let anon = localStorage.getItem(key);
+      if (!anon) {
+        anon = 'ms_anon_' + Math.random().toString(36).slice(2) + '_' + Date.now();
+        localStorage.setItem(key, anon);
+      }
+      return anon;
     } catch (e) {}
-    // fallback: localStorage
-    try {
-      return localStorage.getItem('ms_userId') || '';
-    } catch (e) {}
-    return '';
+
+    // 최후의 fallback
+    return 'ms_anon_fallback';
   }
 
   class EngineRouter {
     constructor() {}
 
     async run(req) {
-      // req: { kind, text, options }
-      const options = req.options || {};
-      // ✅ userId 자동 첨부 (호출자에서 안 넣어도 안전)
+      if (!req?.kind || !req?.text) {
+        return {
+          ok: false,
+          error: { message: 'Invalid engine request' }
+        };
+      }
+
+      // ✅ userId 자동 첨부 (없으면 getUserIdSafe로 획득)
+      // (중요) 원본 options 오염 방지: 복사본 사용
+      const options = { ...(req.options || {}) };
       if (!options.userId) options.userId = getUserIdSafe();
+
+      console.log('[EngineRouter] Running engine:', req.kind, {
+        textLength: req.text?.length,
+        mode: req.mode,
+        viewType: req.viewType,
+        userId: options.userId
+      });
+
       return window.callEngineAPI(req.kind, req.text, options);
     }
 
