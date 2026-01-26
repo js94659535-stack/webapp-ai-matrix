@@ -114,9 +114,9 @@
       console.trace('Call stack:');
       console.groupEnd();
 
-      // ✅ EngineRouter를 통한 summary 엔진 호출
+      // ✅ EngineRouter를 통한 summary 엔진 호출 (userId 포함)
       const engineResponse = window.engineRouter 
-        ? await window.engineRouter.runSummary(text, 'standard')
+        ? await window.engineRouter.runSummary(text, 'standard', { userId })
         : await window.callEngineAPI('summary', text, { userId });
 
       if (!engineResponse.ok) {
