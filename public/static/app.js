@@ -2562,6 +2562,7 @@ const views = {
     title: 'Session Detail',
     render: () => {
       const s = appState.currentSession;
+
       if (!s) {
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-3xl mx-auto text-center">
@@ -2576,82 +2577,155 @@ const views = {
       }
 
       const date = new Date(s.createdAt || Date.now());
-      const dateStr = date.toLocaleString('ko-KR', {
-        year: 'numeric', month: '2-digit', day: '2-digit',
-        hour: '2-digit', minute: '2-digit'
-      });
+      const dateStr = date.toLocaleString('ko-KR', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
 
-      const preview = (s.inputText || '').slice(0, 500);
-      const hasQuiz = !!s.quizResult && typeof s.quizResult.score === 'number';
+      const hasQuiz = s.quizResult && typeof s.quizResult.score === 'number';
+      const score = hasQuiz ? s.quizResult.score : null;
+
+      const summaryObj = s.matrixData?.summary || {};
+      const briefText = pickSummaryText(summaryObj, 'brief');
+      const standardText = pickSummaryText(summaryObj, 'standard');
+      const detailText = pickSummaryText(summaryObj, 'detail');
+
+      // sessionDetail도 displayMode/summaryLevel을 그대로 사용 (고정 컨트롤과 동일 UX)
+      let bodyHTML = '';
+
+      if (appState.displayMode === 'summary') {
+        bodyHTML = `
+          <div class="space-y-4">
+            <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
+              <h4 class="font-bold text-green-800 mb-2">간단 요약</h4>
+              <p class="text-gray-700">${escapeHTML(briefText) || '데이터 없음'}</p>
+            </div>
+
+            ${(appState.summaryLevel === 'standard' || appState.summaryLevel === 'detail') ? `
+              <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
+                <h4 class="font-bold text-blue-800 mb-2">표준 요약</h4>
+                <p class="text-gray-700">${escapeHTML(standardText) || '데이터 없음'}</p>
+              </div>
+            ` : ''}
+
+            ${(appState.summaryLevel === 'detail') ? `
+              <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
+                <h4 class="font-bold text-purple-800 mb-2">상세 요약</h4>
+                <p class="text-gray-700">${escapeHTML(detailText) || '데이터 없음'}</p>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      } else if (appState.displayMode === 'structure') {
+        const pm = s.matrixData?.pointMap || [];
+        bodyHTML = renderStructureStudyGuide(pm, appState.summaryLevel);
+      } else if (appState.displayMode === 'mindmap') {
+        bodyHTML = `<div id="mindmap-svg-mount" class="w-full"></div>`;
+      }
+
+      const preview = (s.inputText || '').slice(0, 400) + ((s.inputText || '').length > 400 ? '...' : '');
 
       return `
-        <div class="bg-white rounded-lg shadow-lg p-8 max-w-5xl mx-auto">
-          <div class="flex items-start justify-between gap-4">
-            <div>
-              <div class="text-sm text-gray-500">세션ID</div>
-              <div class="text-lg font-bold text-gray-900 break-all">${escapeHTML(s.sessionId)}</div>
-              <div class="mt-2 text-sm text-gray-600">저장 시각: ${escapeHTML(dateStr)}</div>
+        <div class="bg-white rounded-lg shadow-lg max-w-6xl mx-auto">
+          <div class="p-6 border-b border-gray-200">
+            <div class="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
+              <div class="min-w-0">
+                <div class="text-xs text-slate-500 font-bold mb-1">세션</div>
+                <div class="text-xl font-extrabold text-slate-900 break-all">${escapeHTML(s.sessionId || '')}</div>
+                <div class="mt-1 text-sm text-slate-600">
+                  <i class="fas fa-clock mr-2 text-slate-400"></i>${escapeHTML(dateStr)}
+                </div>
+              </div>
+
+              <div class="flex items-center gap-2">
+                ${hasQuiz ? `
+                  <span class="px-3 py-1 text-sm font-extrabold rounded-lg border
+                    ${score >= 80 ? 'bg-emerald-100 text-emerald-700 border-emerald-200' :
+                      score >= 60 ? 'bg-amber-100 text-amber-700 border-amber-200' :
+                      'bg-red-100 text-red-700 border-red-200'}">
+                    점수 ${score}%
+                  </span>
+                ` : `
+                  <span class="px-3 py-1 text-sm font-extrabold rounded-lg border bg-slate-100 text-slate-700 border-slate-200">
+                    수동 저장
+                  </span>
+                `}
+              </div>
             </div>
-            <div class="text-right">
-              ${hasQuiz ? `
-                <div class="text-sm text-gray-500">퀴즈 점수</div>
-                <div class="text-3xl font-extrabold text-indigo-600">${escapeHTML(String(s.quizResult.score))}%</div>
-              ` : `
-                <div class="text-sm text-gray-500">퀴즈</div>
-                <div class="text-sm font-semibold text-gray-600">미포함(수동 저장)</div>
-              `}
+
+            <div class="mt-4 p-4 rounded-xl border border-slate-200 bg-slate-50">
+              <div class="text-sm font-bold text-slate-700 mb-2">
+                <i class="fas fa-file-alt text-slate-400 mr-2"></i>원문(미리보기)
+              </div>
+              <div class="text-sm text-slate-700 leading-7 whitespace-pre-wrap">${escapeHTML(preview)}</div>
             </div>
           </div>
 
-          <div class="mt-6 p-4 rounded-xl border border-gray-200 bg-gray-50">
-            <div class="text-sm font-semibold text-gray-800 mb-2">입력 원문(일부)</div>
-            <pre class="whitespace-pre-wrap text-sm text-gray-700 leading-6">${escapeHTML(preview)}${(s.inputText||'').length>500 ? '…' : ''}</pre>
+          <div class="p-6">
+            ${bodyHTML}
           </div>
 
-          <div class="mt-6 grid grid-cols-1 md:grid-cols-3 gap-3">
-            <button id="btn-detail-open-result" class="bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg">
-              결과 보기(복원) <i class="fas fa-chart-bar ml-2"></i>
+          <div class="p-6 border-t border-gray-200 space-y-3">
+            <button id="btn-restore-session" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-lg">
+              <i class="fas fa-rotate-left"></i> 이 세션으로 복원해서 보기
             </button>
-            <button id="btn-detail-open-input" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
-              입력 화면으로 <i class="fas fa-edit ml-2"></i>
+            <button id="btn-detail-back" class="w-full bg-gray-500 hover:bg-gray-600 text-white font-bold py-3 px-6 rounded-lg">
+              <i class="fas fa-arrow-left"></i> 뒤로
             </button>
-            <button id="btn-detail-go-home2" class="bg-gray-500 hover:bg-gray-600 text-white font-bold py-3 px-6 rounded-lg">
-              홈으로 <i class="fas fa-home ml-2"></i>
+            <button id="btn-detail-home" class="w-full bg-slate-900 hover:bg-black text-white font-bold py-3 px-6 rounded-lg">
+              <i class="fas fa-home"></i> 홈으로
             </button>
-          </div>
-
-          <div class="mt-4 text-xs text-gray-500">
-            ※ '결과 보기(복원)'는 matrixData를 appState에 복원하여 result 화면에서 요약/구조화/마인드맵을 그대로 볼 수 있습니다.
           </div>
         </div>
       `;
     },
+
     init: () => {
-      const goHome = () => navManager.navHome();
+      // 홈 이동(빈 세션)
+      const goHome = document.getElementById('btn-detail-go-home');
+      if (goHome) {
+        goHome.addEventListener('click', () => navManager.navHome());
+        return;
+      }
 
-      const btnHome = document.getElementById('btn-detail-go-home');
-      if (btnHome) btnHome.addEventListener('click', goHome);
-
-      const btnHome2 = document.getElementById('btn-detail-go-home2');
-      if (btnHome2) btnHome2.addEventListener('click', goHome);
-
-      const btnInput = document.getElementById('btn-detail-open-input');
-      if (btnInput) btnInput.addEventListener('click', () => navManager.navTo('input'));
-
-      const btnOpenResult = document.getElementById('btn-detail-open-result');
-      if (btnOpenResult) btnOpenResult.addEventListener('click', () => {
+      // 마인드맵 렌더
+      if (appState.displayMode === 'mindmap') {
         const s = appState.currentSession;
-        if (!s) return;
+        const mount = document.getElementById('mindmap-svg-mount');
+        const pm = s?.matrixData?.pointMap || [];
+        if (mount && pm.length) {
+          const graph = buildMindmapGraph(pm, appState.summaryLevel);
+          radialLayout(graph, { baseRadius: 150, ringGap: 130 });
+          renderMindmapSVG(mount, graph, appState);
+        }
+      }
 
-        // ✅ 필드만 복원(불변조건: appState 재할당 금지)
-        appState.currentSessionId = s.sessionId;
-        appState.inputText = s.inputText || '';
-        appState.matrixData = s.matrixData || null;
+      const btnRestore = document.getElementById('btn-restore-session');
+      if (btnRestore) {
+        btnRestore.addEventListener('click', () => {
+          const s = appState.currentSession;
+          if (!s || !s.matrixData) {
+            alert('복원할 데이터가 없습니다.');
+            return;
+          }
 
-        // 결과 뷰 기본 표시 상태는 유지(사용자가 바꿨던 요약수준/모드 유지)
-        // appState.summaryLevel / displayMode는 건드리지 않음
-        navManager.navTo('result');
-      });
+          // ✅ appState 재할당 금지: 필드만 복원
+          appState.currentSessionId = s.sessionId || null;
+          appState.inputText = s.inputText || '';
+          appState.matrixData = s.matrixData || null;
+
+          // 퀴즈는 세션에 저장된 경우만 참고(즉시 quiz view로 보내지 않음)
+          appState.quizData = null;
+          appState.currentQuizIndex = 0;
+          appState.quizAnswers = [];
+
+          // 복원 후 결과 화면으로
+          navManager.navTo('result');
+        });
+      }
+
+      const btnBack = document.getElementById('btn-detail-back');
+      if (btnBack) btnBack.addEventListener('click', () => navManager.navBack());
+
+      const btnHome = document.getElementById('btn-detail-home');
+      if (btnHome) btnHome.addEventListener('click', () => navManager.navHome());
     }
   }
 };
