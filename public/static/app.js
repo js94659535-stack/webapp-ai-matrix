@@ -11,7 +11,8 @@ let appState = {
   summaryLevel: 'standard', // brief / standard / detail
   displayMode: 'summary', // summary / structure / mindmap
   expandedNodes: new Set(), // 펼쳐진 마인드맵 노드 ID (아코디언, 사용 안 함)
-  selectedMindmapNodeId: null // SVG 마인드맵 선택 노드
+  selectedMindmapNodeId: null, // SVG 마인드맵 선택 노드
+  _lastSavedQuizSessionKey: null // 퀴즈 세션 중복 저장 방지용
 };
 
 // 요청 경쟁 방지용 requestId
@@ -28,6 +29,14 @@ function escapeHTML(str) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
+}
+
+// Importance 정규화 함수 (PATCH 2)
+function normalizeImportance(imp) {
+  const s = String(imp || '').toLowerCase().trim();
+  if (s === 'high') return 'high';
+  if (s === 'medium') return 'medium';
+  return 'low';
 }
 
 // ============================================
@@ -50,6 +59,11 @@ class NavigationManager {
       return;
     }
 
+    // PATCH 3: 네비게이션 시 STT 정지
+    if (sttManager.isRecording) {
+      sttManager.stop();
+    }
+
     // 현재 위치 이후의 히스토리 제거 (새로운 경로)
     this.history = this.history.slice(0, this.currentIndex + 1);
     this.history.push(viewName);
@@ -60,6 +74,10 @@ class NavigationManager {
 
   navBack() {
     if (this.currentIndex > 0) {
+      // PATCH 3: 네비게이션 시 STT 정지
+      if (sttManager.isRecording) {
+        sttManager.stop();
+      }
       this.currentIndex--;
       this.render();
     }
@@ -67,12 +85,20 @@ class NavigationManager {
 
   navForward() {
     if (this.currentIndex < this.history.length - 1) {
+      // PATCH 3: 네비게이션 시 STT 정지
+      if (sttManager.isRecording) {
+        sttManager.stop();
+      }
       this.currentIndex++;
       this.render();
     }
   }
 
   navHome() {
+    // PATCH 3: 네비게이션 시 STT 정지
+    if (sttManager.isRecording) {
+      sttManager.stop();
+    }
     this.history = ['home'];
     this.currentIndex = 0;
     this.render();
@@ -114,13 +140,21 @@ class STTManager {
     this.textarea = null;
     this.interimText = '';
     this.cursorPosition = 0;
+    this.initialized = false;
   }
 
   init(textarea) {
+    // 이미 초기화된 경우 textarea만 업데이트
+    if (this.initialized) {
+      this.textarea = textarea;
+      return true;
+    }
+    
     this.textarea = textarea;
     
     // Web Speech API 초기화
     if ('webkitSpeechRecognition' in window) {
+      this.initialized = true;
       this.recognition = new webkitSpeechRecognition();
       this.recognition.continuous = true;
       this.recognition.interimResults = true;
@@ -174,6 +208,7 @@ class STTManager {
       return true;
     } else {
       console.warn('Speech recognition not supported');
+      this.initialized = false;
       return false;
     }
   }
@@ -233,6 +268,9 @@ class STTManager {
     }
   }
 }
+
+// 전역 STTManager 인스턴스 (PATCH 3: 싱글턴)
+const sttManager = new STTManager();
 
 // ============================================
 // API Helper Functions
@@ -393,13 +431,14 @@ function buildMindmapGraph(pointMap, level) {
     return { nodes: [], links: [], centralId: null };
   }
 
-  const centralRaw = raw.find(p => p && p.importance === 'high') || raw[0];
+  const centralRaw = raw.find(p => p && normalizeImportance(p?.importance) === 'high') || raw[0];
 
   const allow = (p) => {
     if (!p) return false;
     if (p === centralRaw) return true;
-    if (level === 'brief') return p.importance === 'high';
-    if (level === 'standard') return p.importance === 'high' || p.importance === 'medium';
+    const imp = normalizeImportance(p.importance);
+    if (level === 'brief') return imp === 'high';
+    if (level === 'standard') return imp === 'high' || imp === 'medium';
     return true; // detail
   };
 
@@ -426,7 +465,7 @@ function buildMindmapGraph(pointMap, level) {
       id,
       concept,
       definition: safeText(p.definition),
-      importance: p.importance || 'low',
+      importance: normalizeImportance(p.importance),
       relatedConcepts: Array.isArray(p.relatedConcepts) ? p.relatedConcepts.map(safeText) : [],
       isVirtual: false,
       x: 0, y: 0, r: 0
@@ -1120,7 +1159,7 @@ function renderMindmapSVG(mountEl, graph, uiState) {
 function allowByLevel(node, level, centralNode) {
   if (!node) return false;
   if (centralNode && node.id === centralNode.id) return true;
-  const imp = String(node.importance || 'low').toLowerCase();
+  const imp = normalizeImportance(node.importance);
   if (level === 'brief') return imp === 'high';
   if (level === 'standard') return imp === 'high' || imp === 'medium';
   return true; // detail
@@ -1129,7 +1168,7 @@ function allowByLevel(node, level, centralNode) {
 // pointMap에서 중앙 노드 선택: high 우선, 없으면 첫 번째
 function pickCentral(pointMap) {
   const arr = Array.isArray(pointMap) ? pointMap : [];
-  return arr.find(p => String(p?.importance).toLowerCase() === 'high') || arr[0] || null;
+  return arr.find(p => normalizeImportance(p?.importance) === 'high') || arr[0] || null;
 }
 
 // 관련 개념 찾기: concept명으로 실제 node 찾기
@@ -1159,12 +1198,12 @@ function getRelatedNodesOrVirtual(node, conceptIndex, level) {
         id: safeText(real.id || ''),
         concept: safeText(real.concept),
         definition: safeText(real.definition),
-        importance: String(real.importance || 'low').toLowerCase(),
+        importance: normalizeImportance(real.importance),
       });
     } else if (level === 'detail') {
       out.push({
         type: 'virtual',
-        id: `virtual-${concept.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}`,
+        id: slugId('v', concept), // PATCH 4: 마인드맵과 동일한 ID 체계
         concept,
         definition: '', // 없으면 비움
         importance: 'low',
@@ -1192,7 +1231,7 @@ function renderStructureStudyGuide(pointMap, level) {
       id: safeText(n.id || ''),
       concept: safeText(n.concept),
       definition: safeText(n.definition),
-      importance: String(n.importance || 'low').toLowerCase(),
+      importance: normalizeImportance(n.importance),
       relatedConcepts: Array.isArray(n.relatedConcepts) ? n.relatedConcepts.map(safeText) : []
     }))
     .filter(n => n.concept); // concept 없는 건 제거
@@ -1468,9 +1507,8 @@ const views = {
       const btnAnalyze = document.getElementById('btn-analyze');
       const statusDiv = document.getElementById('stt-status');
 
-      // STT 초기화
-      const stt = new STTManager();
-      const supported = stt.init(textarea);
+      // PATCH 3: 전역 STTManager 사용
+      const supported = sttManager.init(textarea);
 
       if (!supported) {
         statusDiv.textContent = '⚠️ 이 브라우저는 음성 인식을 지원하지 않습니다. Chrome을 사용해주세요.';
@@ -1479,7 +1517,7 @@ const views = {
       }
 
       btnRecord.addEventListener('click', () => {
-        stt.start();
+        sttManager.start();
         btnRecord.disabled = true;
         btnStop.disabled = false;
         btnRecord.classList.add('opacity-50');
@@ -1487,7 +1525,7 @@ const views = {
       });
 
       btnStop.addEventListener('click', () => {
-        stt.stop();
+        sttManager.stop();
         btnRecord.disabled = false;
         btnStop.disabled = true;
         btnRecord.classList.remove('opacity-50');
@@ -1883,28 +1921,37 @@ const views = {
         const correctCount = appState.quizAnswers.filter(a => a.isCorrect).length;
         const percentage = Math.round((correctCount / totalQuizzes) * 100);
         
-        // 티켓 5: Score 화면 렌더링 시점에 세션 저장 (즉시 실행)
-        (async () => {
-          try {
-            const wrongNodeIds = appState.quizAnswers
-              .filter((answer, idx) => !answer.isCorrect)
-              .map((answer, idx) => quizzes[idx].relatedConceptId)
-              .filter(id => id);
-            
-            const sessionData = {
-              sessionId: generateSessionId(),
-              createdAt: new Date().toISOString(),
-              inputText: appState.inputText,
-              matrixData: appState.matrixData,
-              quizResult: { score: percentage, wrongNodeIds }
-            };
-            
-            await saveSessionAPI(sessionData);
-            console.log('Session saved on quiz completion:', sessionData.sessionId);
-          } catch (error) {
-            console.error('Failed to save session on score render:', error);
-          }
-        })();
+        // PATCH 1: 세션 중복 저장 방지 (한 번만 저장)
+        const sessionKey = (appState.inputText?.slice(0,50) || '') + '__' + percentage + '__' + totalQuizzes;
+        
+        if (appState._lastSavedQuizSessionKey !== sessionKey) {
+          appState._lastSavedQuizSessionKey = sessionKey;
+          
+          // 티켓 5: Score 화면 렌더링 시점에 세션 저장 (즉시 실행)
+          (async () => {
+            try {
+              const wrongNodeIds = appState.quizAnswers
+                .filter((answer, idx) => !answer.isCorrect)
+                .map((answer, idx) => quizzes[idx].relatedConceptId)
+                .filter(id => id);
+              
+              const sessionData = {
+                sessionId: generateSessionId(),
+                createdAt: new Date().toISOString(),
+                inputText: appState.inputText,
+                matrixData: appState.matrixData,
+                quizResult: { score: percentage, wrongNodeIds }
+              };
+              
+              await saveSessionAPI(sessionData);
+              console.log('Session saved on quiz completion:', sessionData.sessionId);
+            } catch (error) {
+              console.error('Failed to save session on score render:', error);
+            }
+          })();
+        } else {
+          console.log('Session already saved for this quiz result, skipping duplicate save');
+        }
         
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-3xl mx-auto">
