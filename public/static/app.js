@@ -553,25 +553,79 @@ async function callMatrixAPI(text, retryCount = 0) {
       body: JSON.stringify({ text })
     });
 
-    const result = await response.json();
-    
-    // ✅ 429 Rate Limit 에러 시 재시도 로직
-    if (!result.ok) {
-      // 429 에러이고 재시도 횟수가 3회 미만이면 대기 후 재시도
-      if (response.status === 429 && retryCount < 3) {
-        const waitTime = Math.pow(2, retryCount) * 1000; // 1초, 2초, 4초
+    // ✅ ONE-CHUNK PATCH: HTTP 상태 코드별 상세 에러 로깅
+    if (!response.ok) {
+      const statusCode = response.status;
+      let errorDetail = '';
+      
+      try {
+        const result = await response.json();
+        errorDetail = result.error?.message || result.message || 'Unknown error';
+      } catch (e) {
+        errorDetail = response.statusText || 'No error message';
+      }
+      
+      // 상세한 에러 로깅 (404/401/500/CORS)
+      console.error(`[API ERROR] HTTP ${statusCode}:`, errorDetail);
+      console.error(`[API ERROR] Request: POST /api/matrix`);
+      console.error(`[API ERROR] Text length: ${text.length} chars`);
+      
+      // 429 Rate Limit 처리
+      if (statusCode === 429 && retryCount < 3) {
+        const waitTime = Math.pow(2, retryCount) * 1000;
         console.warn(`[API] Rate limit hit (429). Retrying in ${waitTime/1000}s... (${retryCount + 1}/3)`);
-        
         await new Promise(resolve => setTimeout(resolve, waitTime));
         return callMatrixAPI(text, retryCount + 1);
       }
       
-      throw new Error(result.error.message || 'Matrix API 호출 실패');
+      // 에러 메시지 구성
+      let userMessage = '';
+      switch (statusCode) {
+        case 400:
+          userMessage = `잘못된 요청입니다 (400)\n${errorDetail}`;
+          break;
+        case 401:
+          userMessage = `인증 실패 (401)\nAPI 키를 확인해주세요.\n${errorDetail}`;
+          break;
+        case 403:
+          userMessage = `접근 권한 없음 (403)\n${errorDetail}`;
+          break;
+        case 404:
+          userMessage = `API 엔드포인트를 찾을 수 없습니다 (404)\nURL: /api/matrix`;
+          break;
+        case 429:
+          userMessage = `요청 한도 초과 (429)\n1분 후 재시도해주세요.`;
+          break;
+        case 500:
+        case 502:
+        case 503:
+          userMessage = `서버 오류 (${statusCode})\n잠시 후 재시도해주세요.\n${errorDetail}`;
+          break;
+        default:
+          userMessage = `네트워크 오류 (${statusCode})\n${errorDetail}`;
+      }
+      
+      throw new Error(userMessage);
+    }
+
+    const result = await response.json();
+    
+    if (!result.ok) {
+      throw new Error(result.error?.message || 'Matrix API 호출 실패');
     }
 
     return result.data;
   } catch (error) {
-    console.error('Matrix API Error:', error);
+    // CORS 에러 감지
+    if (error.message.includes('Failed to fetch') || error.name === 'TypeError') {
+      console.error('[API ERROR] Network error (possibly CORS):');
+      console.error('[API ERROR] - Check if server is running');
+      console.error('[API ERROR] - Check CORS headers');
+      console.error('[API ERROR] - Check browser console Network tab');
+      throw new Error('네트워크 오류\nCORS 정책 또는 서버 연결 문제일 수 있습니다.\n브라우저 개발자 도구 > Network 탭을 확인하세요.');
+    }
+    
+    console.error('[Matrix API Error]:', error);
     throw error;
   }
 }
