@@ -1100,6 +1100,10 @@ app.get('/', (c) => {
         <!-- ✅ SAFE BOOTSTRAP: 가장 먼저 로드 (init 실패 시에도 버튼 동작 보장) -->
         <script src="/static/safe-bootstrap.js"></script>
         
+        <!-- ✅ INPUT CORE SYSTEM: STT 시스템 기반 -->
+        <script src="/static/input-core.js"></script>
+        <script src="/static/stt-manager.js"></script>
+        
         <!-- ✅ BOOTSTRAP SAFE ORDER: app.js 먼저, PATCH는 나중에 -->
         <script src="/static/app.js"></script>
         <script src="/static/engine-api-client.js"></script>

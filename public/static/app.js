@@ -2031,43 +2031,38 @@ const views = {
         statusDiv: !!statusDiv
       });
 
-      // PATCH 3: 전역 STTManager 사용
-      const supported = sttManager.init(textarea);
+      // ✅ PATCH: InputCore + STTManager 통합
+      const supported = window.sttManager && window.sttManager.isSupported();
       console.log('[INPUT VIEW] STT supported:', supported);
 
       if (!supported) {
-        // ✅ sttManager가 이미 상태 메시지를 출력하므로, 여기서 덮어쓰지 말 것
         btnRecord.disabled = true;
         btnRecord.classList.add('opacity-50', 'cursor-not-allowed');
+        if (statusDiv) statusDiv.textContent = '음성 인식을 지원하지 않는 브라우저입니다.';
         console.log('[INPUT VIEW] STT not supported, record button disabled');
       }
 
-      btnRecord.addEventListener('click', async () => {
+      // 녹음 시작
+      btnRecord.addEventListener('click', () => {
         console.log('[INPUT VIEW] Record button clicked');
-        const ok = await sttManager.start(); // ✅ [FIX 4] 성공 여부 확인
-        if (!ok) return; // 권한 거부 시 UI 변경 없음
-
-        btnRecord.disabled = true;
-        btnStop.disabled = false;
-        btnRecord.classList.add('opacity-50');
-        btnStop.classList.remove('opacity-50');
+        if (window.sttManager) {
+          window.sttManager.start();
+        }
       });
 
+      // 녹음 중지
       btnStop.addEventListener('click', () => {
         console.log('[INPUT VIEW] Stop button clicked');
-        sttManager.stop();
-        btnRecord.disabled = false;
-        btnStop.disabled = true;
-        btnRecord.classList.remove('opacity-50');
-        btnStop.classList.add('opacity-50');
-        // ✅ statusDiv는 STTManager._setStatus()가 관리하므로 건드리지 않음
+        if (window.sttManager) {
+          window.sttManager.stop();
+        }
       });
 
       btnAnalyze.addEventListener('click', () => {
         console.log('[INPUT VIEW] Analyze button clicked');
         
-        // ✅ PATCH: 텍스트 스냅샷 고정
-        const text = textarea.value.trim();
+        // ✅ PATCH: InputCore에서 텍스트 가져오기
+        const text = window.inputCore ? window.inputCore.getText().trim() : textarea.value.trim();
         appState.inputText = text;
         
         console.log('[INPUT VIEW] Text length:', text.length);
@@ -3296,6 +3291,41 @@ function bootstrapApp() {
   FixedResultControls.initOnce();
   console.log('[BOOT] ✅ FixedResultControls 초기화 완료');
 
+  // ✅ PATCH: InputCore + STTManager 초기화
+  console.log('[BOOT] Step 4.1: InputCore + STTManager 초기화');
+  const textarea = document.getElementById('input-text');
+  if (textarea && window.InputCore && window.sttManager) {
+    window.inputCore = new window.InputCore(textarea);
+    window.sttManager.setInputCore(window.inputCore);
+    
+    // 상태 변경 콜백 설정
+    window.sttManager.onStateChange = (newState, oldState) => {
+      console.log('[BOOT] STT State:', oldState, '→', newState);
+      
+      // 버튼 상태 업데이트
+      const btnRecord = document.getElementById('btn-record');
+      const btnStop = document.getElementById('btn-stop');
+      
+      if (btnRecord && btnStop) {
+        if (newState === 'recording') {
+          btnRecord.disabled = true;
+          btnStop.disabled = false;
+          btnRecord.classList.add('opacity-50');
+          btnStop.classList.remove('opacity-50');
+        } else {
+          btnRecord.disabled = false;
+          btnStop.disabled = true;
+          btnRecord.classList.remove('opacity-50');
+          btnStop.classList.add('opacity-50');
+        }
+      }
+    };
+    
+    console.log('[BOOT] ✅ InputCore + STTManager 초기화 완료');
+  } else {
+    console.warn('[BOOT] ⚠️ InputCore or STTManager not available');
+  }
+
   // ✅ PATCH C: 🧽 지우개 버튼 추가
   console.log('[BOOT] Step 4.5: 지우개 버튼 추가');
   (function ADD_ERASER_BUTTON() {
@@ -3319,17 +3349,23 @@ function bootstrapApp() {
       appState.matrixData = null;
       appState.quizData = null;
 
-      // 2) textarea 초기화
-      const textarea = document.querySelector('textarea#input-text');
-      if (textarea) {
-        textarea.value = '';
-        console.log('[ERASER] Textarea cleared');
+      // 2) InputCore 초기화
+      if (window.inputCore) {
+        window.inputCore.clear();
+        console.log('[ERASER] InputCore cleared');
+      } else {
+        // Fallback: textarea 직접 초기화
+        const textarea = document.querySelector('textarea#input-text');
+        if (textarea) {
+          textarea.value = '';
+          console.log('[ERASER] Textarea cleared (fallback)');
+        }
       }
 
-      // 3) STT 강제 종료
-      if (typeof window.stopSTT === 'function') {
-        window.stopSTT();
-        console.log('[ERASER] STT stopped');
+      // 3) STTManager 강제 종료
+      if (window.sttManager) {
+        window.sttManager.stop();
+        console.log('[ERASER] STTManager stopped');
       }
 
       // 4) Home으로 이동
