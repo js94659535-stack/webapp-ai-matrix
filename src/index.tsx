@@ -5,6 +5,7 @@ import { serveStatic } from 'hono/cloudflare-workers'
 // TypeScript types for Cloudflare bindings
 type Bindings = {
   GEMINI_API_KEY: string
+  USE_MOCK?: string // "true" | "false" - 런타임 Mock 제어
   DB: D1Database
 }
 
@@ -135,6 +136,11 @@ async function setCache(db: D1Database, cacheKey: string, userId: string, payloa
   ).bind(cacheKey, userId, nowMs(), JSON.stringify(payload)).run()
 }
 
+// ✅ 런타임 Mock 플래그 (Vite dead-code 제거 회피 + 배포환경 제어)
+function isMockEnabled(c: any) {
+  return String(c.env.USE_MOCK || 'false').toLowerCase() === 'true'
+}
+
 // ============================================
 // API Route 0: POST /api/ai/analyze (통합 엔드포인트)
 // - 프론트엔드의 중복 호출 차단 로직과 함께 사용
@@ -186,56 +192,15 @@ app.post('/api/ai/analyze', async (c) => {
       })
     }
 
-    // 3) /api/matrix 내부 로직 재사용 (Mock 또는 Gemini)
-    const apiKey = c.env.GEMINI_API_KEY
-    if (!apiKey) {
-      return c.json({
-        ok: false,
-        error: {
-          code: 'SERVER_CONFIG_ERROR',
-          message: 'GEMINI_API_KEY가 설정되지 않았습니다'
-        }
-      }, 500)
-    }
-
-    const targets = computeTargets(text)
-    
-    // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
-    // Vite 빌드 최적화 우회: USE_MOCK를 런타임 체크로 변경
-    const useMock = true; // 테스트 완료 후 false로 변경
-    
-    if (useMock === true) {
-      console.log('[MOCK MODE] /api/ai/analyze using mock data');
-      
-      // Mock 데이터: 실제 Gemini 응답과 동일한 구조
-      const mockData = {
-        summary: text.slice(0, Math.floor(text.length * 0.6)) + '...',
-        keywords: ['키워드1', '키워드2', '키워드3'],
-        structured: {
-          mainTopic: '입력된 텍스트의 핵심 주제',
-          outline: ['주요 개념 1', '주요 개념 2', '주요 개념 3']
-        }
-      };
-      
-      // 캐시에 저장
-      await setCache(db, cacheKey, effectiveUserId, mockData);
-      
-      return c.json({
-        ok: true,
-        cached: false,
-        mock: true, // Mock 데이터임을 표시
-        data: mockData
-      });
-    }
-
-    // 실제 Gemini 호출 (기존 /api/matrix 로직 참조)
-    // ... (생략: 필요 시 /api/matrix의 Gemini 호출 로직을 여기에 복사)
-
-    return c.json({
-      ok: true,
-      cached: false,
-      data: { summary: 'Gemini 응답 처리 필요' }
+    // ✅ analyze는 matrix로 "완전 위임"하여 엔진 1개로 고정 (dedupe/레이트리밋/캐시 정책 통일)
+    // 프론트는 /api/matrix만 쓰게 유지하는 것을 권장
+    // (필요하면 mode를 matrix 프롬프트에 반영하는 방식으로 확장)
+    const req = new Request(new URL('/api/matrix', c.req.url).toString(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, userId: effectiveUserId })
     })
+    return await app.fetch(req, c.env, c.executionCtx)
 
   } catch (error) {
     console.error('AI Analyze Error:', error)
@@ -312,10 +277,8 @@ app.post('/api/matrix', async (c) => {
     const targets = computeTargets(text)
     
     // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
-    // Vite 빌드 최적화 우회: useMock를 런타임 체크로 변경
-    const useMock = true; // 테스트 완료 후 false로 변경
-    
-    if (useMock === true) {
+    // 런타임 환경변수로 제어: USE_MOCK=true/false
+    if (isMockEnabled(c)) {
       console.log('[MOCK MODE] Using mock data instead of Gemini API');
       
       // Mock 데이터: 실제 Gemini 응답과 동일한 구조
@@ -880,9 +843,10 @@ app.get('/', (c) => {
             <!-- Views will be rendered here -->
         </div>
 
-        <script src="/static/app.js"></script>
-        <script src="/static/ms-session-patch.js"></script>
+        <!-- ✅ PATCH는 app.js보다 먼저 로드 (init()의 1차 호출까지 차단하려면 필수) -->
         <script src="/static/matrix-dedupe-patch.js"></script>
+        <script src="/static/ms-session-patch.js"></script>
+        <script src="/static/app.js"></script>
     </body>
     </html>
   `)
