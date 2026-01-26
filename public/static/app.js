@@ -3298,6 +3298,26 @@ function bootstrapApp() {
     window.inputCore = new window.InputCore(textarea);
     window.sttManager.setInputCore(window.inputCore);
     
+    // ✅ stable 변경 시 appState 동기화 (InputCore → appState)
+    window.inputCore.onStableChange = (stableText) => {
+      if (window.appState) {
+        window.appState.inputText = stableText;
+      }
+    };
+    
+    // ✅ appState → InputCore 역방향 동기화 함수 제공
+    window.__syncInputFromAppState = function() {
+      try {
+        if (!window.inputCore || !window.appState) return;
+        const t = window.appState.inputText || '';
+        if (window.inputCore.getText() !== t) {
+          window.inputCore.setText(t);
+        }
+      } catch (e) {
+        console.warn('[SYNC] Failed to sync input from appState:', e);
+      }
+    };
+    
     // 상태 변경 콜백 설정
     window.sttManager.onStateChange = (newState, oldState) => {
       console.log('[BOOT] STT State:', oldState, '→', newState);

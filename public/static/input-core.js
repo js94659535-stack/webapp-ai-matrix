@@ -20,6 +20,7 @@
       this.lastStableText = '';     // 최종 확정 텍스트 (단일 진실 소스)
       this.interimText = '';        // 실시간 표시용 (임시)
       this.sttActive = false;       // STT 활성 상태
+      this.onStableChange = null;   // ✅ stable 변경 콜백 (appState 동기화용)
       
       this.lastStableText = textarea.value;
       this.setupListeners();
@@ -52,7 +53,12 @@
       this.lastStableText = this.textarea.value;
       console.log('[InputCore] User input detected:', this.lastStableText.length, 'chars');
       
-      // appState 동기화
+      // ✅ stable 변경 콜백 호출
+      if (typeof this.onStableChange === 'function') {
+        this.onStableChange(this.lastStableText);
+      }
+      
+      // appState 동기화 (레거시)
       if (window.appState) {
         window.appState.inputText = this.lastStableText;
       }
@@ -77,9 +83,10 @@
     applyInterim(transcript) {
       if (!this.sttActive) return;
       
+      // ✅ interim은 textarea를 절대 덮지 않음 (유실 방지)
       this.interimText = transcript;
-      this.render(this.baseText, this.cursorPos, this.interimText, false);
-      console.log('[InputCore] Interim applied:', transcript.slice(0, 50));
+      // preview는 stt-manager가 담당
+      console.log('[InputCore] Interim stored (not applied to textarea):', transcript.slice(0, 50));
     }
 
     /**
@@ -95,7 +102,12 @@
         this.textarea.value = this.lastStableText;
         console.log('[InputCore] Final applied:', trimmed.slice(0, 50));
         
-        // appState 동기화
+        // ✅ stable 변경 콜백 호출
+        if (typeof this.onStableChange === 'function') {
+          this.onStableChange(this.lastStableText);
+        }
+        
+        // appState 동기화 (레거시)
         if (window.appState) {
           window.appState.inputText = this.lastStableText;
         }
@@ -134,13 +146,19 @@
      * 텍스트 설정 (외부에서 강제 설정)
      */
     setText(text) {
-      this.lastStableText = text;
-      this.textarea.value = text;
-      console.log('[InputCore] Text set externally:', text.length, 'chars');
+      const v = (text == null) ? '' : String(text);
+      this.lastStableText = v;
+      this.textarea.value = v;
+      console.log('[InputCore] Text set externally:', v.length, 'chars');
       
-      // appState 동기화
+      // ✅ stable 변경 콜백 호출
+      if (typeof this.onStableChange === 'function') {
+        this.onStableChange(this.lastStableText);
+      }
+      
+      // appState 동기화 (레거시)
       if (window.appState) {
-        window.appState.inputText = text;
+        window.appState.inputText = v;
       }
     }
 
@@ -155,7 +173,12 @@
       this.textarea.value = '';
       console.log('[InputCore] Cleared');
       
-      // appState 동기화
+      // ✅ stable 변경 콜백 호출
+      if (typeof this.onStableChange === 'function') {
+        this.onStableChange(this.lastStableText);
+      }
+      
+      // appState 동기화 (레거시)
       if (window.appState) {
         window.appState.inputText = '';
       }
