@@ -880,7 +880,7 @@ app.get('/', (c) => {
 
         <script src="/static/app.js"></script>
         <script src="/static/ms-session-patch.js"></script>
-        <script src="/static/ai-analyze-patch.js"></script>
+        <script src="/static/matrix-dedupe-patch.js"></script>
     </body>
     </html>
   `)
