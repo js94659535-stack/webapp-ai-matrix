@@ -200,3 +200,68 @@
   log('📌 Intercept enabled: callMatrixAPI -> requestMatrix (with dedupe)');
 
 })(); // end IIFE
+
+/* ===============================
+ * MATRIX INPUT SAFETY PATCH
+ * =============================== */
+
+(function MATRIX_INPUT_SAFETY() {
+  console.log('[MATRIX-SAFETY] ✅ Initializing input safety patch');
+  
+  // 원본 requestMatrix 백업
+  const _requestMatrix = window.requestMatrix;
+  
+  if (!_requestMatrix) {
+    console.warn('[MATRIX-SAFETY] ⚠️ window.requestMatrix not found, patch deferred');
+    // DOMContentLoaded 후 다시 시도
+    document.addEventListener('DOMContentLoaded', function() {
+      setTimeout(function() {
+        if (window.requestMatrix) {
+          console.log('[MATRIX-SAFETY] ✅ Retrying patch after DOMContentLoaded');
+          MATRIX_INPUT_SAFETY();
+        }
+      }, 100);
+    });
+    return;
+  }
+
+  // requestMatrix 래핑
+  window.requestMatrix = async function patchedRequestMatrix(payload = {}) {
+    console.log('[MATRIX-SAFETY] 🔍 Checking payload:', {
+      hasText: !!payload.text,
+      textLength: payload.text?.length || 0,
+      appStateText: window.appState?.inputText?.length || 0
+    });
+    
+    // 1️⃣ payload.text 보정 (appState에서 가져오기)
+    if (!payload.text || !payload.text.trim()) {
+      if (window.appState?.inputText && window.appState.inputText.trim()) {
+        console.log('[MATRIX-SAFETY] 🔧 Patching payload.text from appState.inputText');
+        payload.text = window.appState.inputText;
+      }
+    }
+
+    // 2️⃣ 여전히 비어 있으면 즉시 중단
+    if (!payload.text || !payload.text.trim()) {
+      console.error('[MATRIX-SAFETY] ❌ Empty text blocked - no valid input found');
+      console.error('[MATRIX-SAFETY] ❌ payload.text:', payload.text);
+      console.error('[MATRIX-SAFETY] ❌ appState.inputText:', window.appState?.inputText);
+      
+      // UI 피드백 (가능하면)
+      if (window.alert) {
+        alert('텍스트를 입력하거나 음성 녹음을 완료해주세요.');
+      }
+      
+      return null;
+    }
+
+    console.log('[MATRIX-SAFETY] ✅ Text validated, length:', payload.text.length);
+    console.log('[MATRIX-SAFETY] ✅ First 50 chars:', payload.text.slice(0, 50));
+
+    // 원본 함수 호출
+    return _requestMatrix.call(this, payload);
+  };
+  
+  console.log('[MATRIX-SAFETY] ✅ Input safety patch applied');
+})();
+

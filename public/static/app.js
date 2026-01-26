@@ -2065,16 +2065,19 @@ const views = {
 
       btnAnalyze.addEventListener('click', () => {
         console.log('[INPUT VIEW] Analyze button clicked');
+        
+        // ✅ PATCH: STT + 타이핑 입력 강제 동기화
         const text = textarea.value.trim();
+        appState.inputText = text; // 즉시 동기화
+        
         console.log('[INPUT VIEW] Text length:', text.length);
+        console.log('[INPUT VIEW] appState.inputText synced:', appState.inputText.length);
         
         if (!text) {
           alert('텍스트를 입력해주세요!');
           return;
         }
         
-        // 텍스트를 전역 상태에 저장
-        appState.inputText = text;
         console.log('[INPUT VIEW] Navigating to processing...');
         navManager.navTo('processing');
       });
@@ -2110,6 +2113,14 @@ const views = {
       
       try {
         statusText.textContent = 'Gemini AI가 학습 자료를 분석하고 있습니다...';
+        
+        // ✅ PATCH: 입력 텍스트 유효성 검증
+        if (!appState.inputText || !appState.inputText.trim()) {
+          console.error('[Processing] ❌ appState.inputText is empty!');
+          throw new Error('입력 텍스트가 비어있습니다. 먼저 학습 자료를 입력하세요.');
+        }
+        
+        console.log('[Processing] ✅ Input text length:', appState.inputText.length);
         
         // POST /api/matrix 호출
         const matrixData = await callMatrixAPI(appState.inputText);
