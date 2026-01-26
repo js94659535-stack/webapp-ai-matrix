@@ -528,6 +528,9 @@ app.get('/', (c) => {
             <div id="nav-title" class="text-xl font-bold text-gray-800">Home</div>
         </nav>
 
+        <!-- Fixed Result Controls (불변조건 3) -->
+        <div id="fixed-result-controls" class="hidden"></div>
+
         <!-- View Container -->
         <div id="view-container" class="container mx-auto p-6">
             <!-- Views will be rendered here -->

@@ -1689,62 +1689,7 @@ const views = {
       
       return `
         <div class="bg-white rounded-lg shadow-lg max-w-6xl mx-auto">
-          <!-- Sticky Controls -->
-          <div class="sticky top-0 z-10 bg-white border-b-2 border-gray-200 p-4 rounded-t-lg">
-            <h2 class="text-2xl font-bold text-gray-800 mb-4 flex items-center">
-              <i class="fas fa-check-circle text-green-500 mr-2"></i> AI 분석 결과
-            </h2>
-            
-            <!-- Summary Level Controls -->
-            <div class="mb-3">
-              <label class="block text-sm font-semibold text-gray-700 mb-2">요약 수준</label>
-              <div class="flex gap-2">
-                <button 
-                  id="level-brief" 
-                  class="px-4 py-2 rounded-lg font-medium transition ${appState.summaryLevel === 'brief' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
-                >
-                  간단
-                </button>
-                <button 
-                  id="level-standard" 
-                  class="px-4 py-2 rounded-lg font-medium transition ${appState.summaryLevel === 'standard' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
-                >
-                  표준
-                </button>
-                <button 
-                  id="level-detail" 
-                  class="px-4 py-2 rounded-lg font-medium transition ${appState.summaryLevel === 'detail' ? 'bg-blue-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
-                >
-                  상세
-                </button>
-              </div>
-            </div>
-            
-            <!-- Display Mode Controls -->
-            <div>
-              <label class="block text-sm font-semibold text-gray-700 mb-2">표시 모드</label>
-              <div class="flex gap-2">
-                <button 
-                  id="mode-summary" 
-                  class="px-4 py-2 rounded-lg font-medium transition ${appState.displayMode === 'summary' ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
-                >
-                  <i class="fas fa-file-alt mr-1"></i> 요약
-                </button>
-                <button 
-                  id="mode-structure" 
-                  class="px-4 py-2 rounded-lg font-medium transition ${appState.displayMode === 'structure' ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
-                >
-                  <i class="fas fa-sitemap mr-1"></i> 구조
-                </button>
-                <button 
-                  id="mode-mindmap" 
-                  class="px-4 py-2 rounded-lg font-medium transition ${appState.displayMode === 'mindmap' ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-700 hover:bg-gray-300'}"
-                >
-                  <i class="fas fa-project-diagram mr-1"></i> 마인드맵
-                </button>
-              </div>
-            </div>
-          </div>
+          <!-- [PATCH] 기존 Sticky Controls 제거됨 - #fixed-result-controls로 이동 -->
           
           <!-- Content Area -->
           <div class="p-6">
@@ -1773,53 +1718,7 @@ const views = {
         return;
       }
 
-      // Summary Level 버튼
-      const levelBrief = document.getElementById('level-brief');
-      const levelStandard = document.getElementById('level-standard');
-      const levelDetail = document.getElementById('level-detail');
-      
-      if (levelBrief) {
-        levelBrief.addEventListener('click', () => {
-          appState.summaryLevel = 'brief';
-          navManager.render();
-        });
-      }
-      if (levelStandard) {
-        levelStandard.addEventListener('click', () => {
-          appState.summaryLevel = 'standard';
-          navManager.render();
-        });
-      }
-      if (levelDetail) {
-        levelDetail.addEventListener('click', () => {
-          appState.summaryLevel = 'detail';
-          navManager.render();
-        });
-      }
-      
-      // Display Mode 버튼
-      const modeSummary = document.getElementById('mode-summary');
-      const modeStructure = document.getElementById('mode-structure');
-      const modeMindmap = document.getElementById('mode-mindmap');
-      
-      if (modeSummary) {
-        modeSummary.addEventListener('click', () => {
-          appState.displayMode = 'summary';
-          navManager.render();
-        });
-      }
-      if (modeStructure) {
-        modeStructure.addEventListener('click', () => {
-          appState.displayMode = 'structure';
-          navManager.render();
-        });
-      }
-      if (modeMindmap) {
-        modeMindmap.addEventListener('click', () => {
-          appState.displayMode = 'mindmap';
-          navManager.render();
-        });
-      }
+      // [PATCH] 기존 레벨/모드 버튼 이벤트 제거됨 - FixedResultControls에서 처리
 
       // SVG 마인드맵 렌더링 (displayMode === 'mindmap'일 때)
       if (appState.displayMode === 'mindmap') {
@@ -2157,6 +2056,193 @@ const views = {
 };
 
 // ============================================
+// Immutable Result Controls (불변조건 3)
+// - 요약수준(brief/standard/detail) + 표시모드(summary/structure/mindmap)
+// - DOM 고정: result.render() 안에 넣지 않음
+// - 이벤트 1회 바인딩: event delegation
+// ============================================
+const FixedResultControls = (() => {
+  let mounted = false;
+  let root = null;
+
+  const LEVELS = ['brief', 'standard', 'detail'];
+  const MODES  = ['summary', 'structure', 'mindmap'];
+
+  function ensureRoot() {
+    if (!root) root = document.getElementById('fixed-result-controls');
+    return root;
+  }
+
+  function renderOnce() {
+    const el = ensureRoot();
+    if (!el || mounted) return;
+
+    // ✅ DOM은 한 번만 생성 (재생성 금지)
+    el.innerHTML = `
+      <div class="sticky top-0 z-20 bg-white border-b-2 border-gray-200">
+        <div class="max-w-6xl mx-auto p-4">
+          <div class="flex items-center justify-between gap-3">
+            <div class="text-lg font-bold text-gray-800 flex items-center gap-2">
+              <i class="fas fa-sliders-h text-gray-500"></i>
+              결과 컨트롤
+            </div>
+            <div class="text-xs text-gray-500">
+              (불변 UI) 요약수준/표시모드
+            </div>
+          </div>
+
+          <div class="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3">
+            <!-- 요약 수준 -->
+            <div class="p-3 rounded-xl bg-gray-50 border border-gray-200">
+              <div class="text-sm font-semibold text-gray-700 mb-2">요약 수준</div>
+              <div class="flex gap-2 flex-wrap">
+                <button data-action="set-level" data-value="brief"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  간단
+                </button>
+                <button data-action="set-level" data-value="standard"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  표준
+                </button>
+                <button data-action="set-level" data-value="detail"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  상세
+                </button>
+              </div>
+            </div>
+
+            <!-- 표시 모드 -->
+            <div class="p-3 rounded-xl bg-gray-50 border border-gray-200">
+              <div class="text-sm font-semibold text-gray-700 mb-2">표시 모드</div>
+              <div class="flex gap-2 flex-wrap">
+                <button data-action="set-mode" data-value="summary"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  <i class="fas fa-file-alt mr-1"></i> 서술
+                </button>
+                <button data-action="set-mode" data-value="structure"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  <i class="fas fa-sitemap mr-1"></i> 구조화
+                </button>
+                <button data-action="set-mode" data-value="mindmap"
+                  class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
+                  <i class="fas fa-project-diagram mr-1"></i> 마인드맵
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mt-3 text-xs text-gray-500">
+            ※ 어떤 화면 이동/렌더가 반복되어도 이 컨트롤은 재생성/변동되지 않습니다(이벤트 1회).
+          </div>
+        </div>
+      </div>
+    `;
+
+    // ✅ 이벤트는 단 1회 (event delegation)
+    el.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
+
+      const action = btn.dataset.action;
+      const value  = btn.dataset.value;
+
+      if (action === 'set-level') {
+        if (!LEVELS.includes(value)) return;
+        appState.summaryLevel = value;
+        syncUI();
+        // ✅ 화면 재렌더 (result면 즉시 반영, 아니면 상태만 유지)
+        navManager.render();
+      }
+
+      if (action === 'set-mode') {
+        if (!MODES.includes(value)) return;
+        appState.displayMode = value;
+        syncUI();
+        navManager.render();
+      }
+    });
+
+    mounted = true;
+    syncUI();
+  }
+
+  function syncUI() {
+    const el = ensureRoot();
+    if (!el) return;
+
+    // level 버튼 스타일 동기화
+    el.querySelectorAll('button[data-action="set-level"]').forEach(b => {
+      const v = b.dataset.value;
+      if (v === appState.summaryLevel) {
+        b.classList.remove('bg-gray-200','text-gray-700','hover:bg-gray-300');
+        b.classList.add('bg-blue-500','text-white');
+      } else {
+        b.classList.remove('bg-blue-500','text-white');
+        b.classList.add('bg-gray-200','text-gray-700','hover:bg-gray-300');
+      }
+    });
+
+    // mode 버튼 스타일 동기화
+    el.querySelectorAll('button[data-action="set-mode"]').forEach(b => {
+      const v = b.dataset.value;
+      if (v === appState.displayMode) {
+        b.classList.remove('bg-gray-200','text-gray-700','hover:bg-gray-300');
+        b.classList.add('bg-green-500','text-white');
+      } else {
+        b.classList.remove('bg-green-500','text-white');
+        b.classList.add('bg-gray-200','text-gray-700','hover:bg-gray-300');
+      }
+    });
+  }
+
+  // ✅ 어떤 뷰에서 보일지 정책(필요하면 늘리세요)
+  // - 지금은 result / quiz 화면에서만 노출 추천
+  function setVisibleByView(viewName) {
+    const el = ensureRoot();
+    if (!el) return;
+
+    const shouldShow = (viewName === 'result'); // 필요시: || viewName==='quiz'
+    el.classList.toggle('hidden', !shouldShow);
+    if (shouldShow) syncUI();
+  }
+
+  return {
+    initOnce() {
+      renderOnce();
+    },
+    onViewChanged(viewName) {
+      renderOnce();        // root 존재 시 1회만 생성
+      setVisibleByView(viewName);
+    },
+    syncUI
+  };
+})();
+
+
+// ============================================
+// ✅ NavigationManager.render()에 "불변 컨트롤바" 후크 추가
+// - view 렌더 후, 현재 뷰에 따라 컨트롤바 show/hide + 상태 동기화
+// ============================================
+(function wrapNavRenderOnce(){
+  if (!window.__navRenderWrapped) {
+    window.__navRenderWrapped = true;
+
+    const originalRender = NavigationManager.prototype.render;
+
+    NavigationManager.prototype.render = function(...args) {
+      originalRender.apply(this, args);
+
+      // ✅ 불변 컨트롤바 동작(1회 init + 뷰별 노출)
+      try {
+        FixedResultControls.onViewChanged(this.getCurrentView());
+      } catch (e) {
+        console.error('FixedResultControls hook failed:', e);
+      }
+    };
+  }
+})();
+
+// ============================================
 // Initialize Application
 // ============================================
 const navManager = new NavigationManager();
@@ -2178,6 +2264,9 @@ document.getElementById('nav-back').addEventListener('click', () => {
 document.getElementById('nav-forward').addEventListener('click', () => {
   navManager.navForward();
 });
+
+// ✅ 불변 Result Controls 초기화 (PATCH Bundle)
+FixedResultControls.initOnce();
 
 // Initial render
 navManager.render();
