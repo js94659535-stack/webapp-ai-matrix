@@ -177,19 +177,6 @@
     return GUARD.inflightPromise;
   }
 
-  // ✅ 기존 callMatrixAPI를 requestMatrix로 교체
-  // (기존 코드가 callMatrixAPI를 호출하면 자동으로 중복 차단됨)
-  const originalCallMatrixAPI = window.callMatrixAPI;
-  
-  window.callMatrixAPI = async function(text, retryCount) {
-    log('🔄 callMatrixAPI intercepted -> requestMatrix');
-    // text 파라미터가 있으면 appState에 임시 저장
-    if (text && window.appState) {
-      window.appState.inputText = text;
-    }
-    return requestMatrix();
-  };
-
   // ✅ SAFETY 패치: requestMatrix를 래핑하여 입력 검증 강화
   const _originalRequestMatrix = requestMatrix;
   
@@ -227,13 +214,26 @@
     return result;
   }
 
+  // ✅ 기존 callMatrixAPI를 safeRequestMatrix로 교체
+  // (기존 코드가 callMatrixAPI를 호출하면 자동으로 중복 차단됨)
+  const originalCallMatrixAPI = window.callMatrixAPI;
+  
+  window.callMatrixAPI = async function(text, retryCount) {
+    log('🔄 callMatrixAPI intercepted -> safeRequestMatrix');
+    // text 파라미터가 있으면 appState에 임시 저장
+    if (text && window.appState) {
+      window.appState.inputText = text;
+    }
+    return safeRequestMatrix();
+  };
+
   // ✅ 전역 노출 (안전한 래핑 버전)
   window.requestMatrix = safeRequestMatrix;
   window.MATRIX_GUARD = GUARD;
 
   log('✅ ONE-BLOCK PATCH loaded successfully');
   log('📌 Original callMatrixAPI backed up at:', originalCallMatrixAPI ? 'FOUND' : 'NOT_FOUND');
-  log('📌 Intercept enabled: callMatrixAPI -> requestMatrix (with dedupe)');
+  log('📌 Intercept enabled: callMatrixAPI -> safeRequestMatrix (with dedupe + validation)');
   log('📌 SAFETY patch applied: Input validation enabled');
 
 })(); // end IIFE
