@@ -1211,8 +1211,8 @@ const views = {
           `;
         }
       } else if (appState.displayMode === 'mindmap') {
-        // 마인드맵 모드 (SVG 인터랙티브 그래프)
-        contentHTML = '<div id="mindmap-svg-container"></div>';
+        // 마인드맵 모드 (SVG 인터랙티브 그래프) - mount point만 생성
+        contentHTML = '<div id="mindmap-svg-mount" class="w-full"></div>';
       }
       
       return `
@@ -1351,11 +1351,19 @@ const views = {
 
       // SVG 마인드맵 렌더링 (displayMode === 'mindmap'일 때)
       if (appState.displayMode === 'mindmap') {
-        const container = document.getElementById('mindmap-svg-container');
-        if (container && appState.matrixData && appState.matrixData.pointMap) {
+        const mount = document.getElementById('mindmap-svg-mount');
+        if (mount && appState.matrixData && appState.matrixData.pointMap) {
+          // 1) graph 생성(레벨 연동)
           const graph = buildMindmapGraph(appState.matrixData.pointMap, appState.summaryLevel);
-          radialLayout(graph);
-          renderMindmapSVG(container, graph, appState);
+          
+          // 2) layout
+          radialLayout(graph, {
+            baseRadius: 150,
+            ringGap: 130
+          });
+          
+          // 3) render (uiState는 appState 자체를 넘겨서 selectedMindmapNodeId 유지)
+          renderMindmapSVG(mount, graph, appState);
         }
       }
 
