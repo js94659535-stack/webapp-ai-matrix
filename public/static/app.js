@@ -2774,35 +2774,60 @@ const FixedResultControls = (() => {
 })();
 
 // ============================================
-// Initialize Application
+// Initialize Application (DOMContentLoaded wrapper)
 // ============================================
-const navManager = new NavigationManager();
+(function initApp() {
+  // ✅ DOM이 완전히 로드된 후 초기화
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initAppNow);
+  } else {
+    initAppNow();
+  }
 
-// Register all views
-Object.keys(views).forEach(viewName => {
-  navManager.registerView(viewName, views[viewName]);
-});
+  function initAppNow() {
+    console.log('[APP] Initializing...');
+    
+    const navManager = new NavigationManager();
 
-// Setup navigation buttons
-document.getElementById('nav-home').addEventListener('click', () => {
-  navManager.navHome();
-});
+    // Register all views
+    Object.keys(views).forEach(viewName => {
+      navManager.registerView(viewName, views[viewName]);
+    });
 
-document.getElementById('nav-back').addEventListener('click', () => {
-  navManager.navBack();
-});
+    // Setup navigation buttons
+    const navHome = document.getElementById('nav-home');
+    const navBack = document.getElementById('nav-back');
+    const navForward = document.getElementById('nav-forward');
 
-document.getElementById('nav-forward').addEventListener('click', () => {
-  navManager.navForward();
-});
+    if (!navHome || !navBack || !navForward) {
+      console.error('[APP] Navigation buttons not found!');
+      return;
+    }
 
-// ✅ 불변 Result Controls 초기화 (PATCH Bundle)
-FixedResultControls.initOnce();
+    navHome.addEventListener('click', () => {
+      navManager.navHome();
+    });
 
-// Initial render
-navManager.render();
+    navBack.addEventListener('click', () => {
+      navManager.navBack();
+    });
 
-console.log('App initialized. Views:', Object.keys(views));
-console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
-console.log('Result View: summaryLevel + displayMode controls ready');
-console.log('SVG Mindmap Engine: Ticket 7 integrated');
+    navForward.addEventListener('click', () => {
+      navManager.navForward();
+    });
+
+    // ✅ 불변 Result Controls 초기화 (PATCH Bundle)
+    FixedResultControls.initOnce();
+
+    // Initial render
+    navManager.render();
+
+    console.log('App initialized. Views:', Object.keys(views));
+    console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
+    console.log('Result View: summaryLevel + displayMode controls ready');
+    console.log('SVG Mindmap Engine: Ticket 7 integrated');
+    
+    // ✅ navManager를 전역으로 노출 (디버깅용)
+    window.__navManager = navManager;
+  }
+})();
