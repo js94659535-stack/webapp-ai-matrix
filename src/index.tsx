@@ -17,6 +17,63 @@ app.use('/api/*', cors())
 app.use('/static/*', serveStatic({ root: './public' }))
 
 // ============================================
+// Utils: Length calculation and enforcement
+// ============================================
+function clamp(n: number, min: number, max: number) {
+  return Math.max(min, Math.min(max, n))
+}
+
+function countKoreanFriendlyChars(s: string) {
+  return s.replace(/\s+/g, '').length
+}
+
+function computeTargets(originalText: string) {
+  const base = Math.max(50, countKoreanFriendlyChars(originalText))
+  const mk = (ratio: number) => {
+    const min = Math.floor(base * (ratio - 0.02))
+    const max = Math.ceil(base * (ratio + 0.02))
+    const target = Math.round(base * ratio)
+    return { ratio, min, max, target }
+  }
+  return {
+    baseChars: base,
+    r50: mk(0.5),
+    r60: mk(0.6),
+    r70: mk(0.7),
+  }
+}
+
+function trimToSemanticBoundary(text: string, maxChars: number) {
+  const noSpace = text.replace(/\s+/g, '')
+  if (noSpace.length <= maxChars) return text
+
+  let cut = text.slice(0, clamp(Math.floor(text.length * (maxChars / Math.max(1, noSpace.length))), 0, text.length))
+  const boundary = Math.max(
+    cut.lastIndexOf('.'),
+    cut.lastIndexOf('!'),
+    cut.lastIndexOf('?'),
+    cut.lastIndexOf('…'),
+    cut.lastIndexOf('다.'),
+    cut.lastIndexOf('요.'),
+    cut.lastIndexOf('다'),
+    cut.lastIndexOf('요'),
+  )
+
+  if (boundary > 30) cut = cut.slice(0, boundary + 1)
+  return cut.trim()
+}
+
+function enforceMax(summaryText: string, maxCharsNoSpace: number) {
+  const cur = summaryText.replace(/\s+/g, '').length
+  if (cur <= maxCharsNoSpace) return summaryText
+  return trimToSemanticBoundary(summaryText, maxCharsNoSpace)
+}
+
+function safeString(v: unknown) {
+  return typeof v === 'string' ? v : ''
+}
+
+// ============================================
 // API Route 1: POST /api/matrix
 // ============================================
 app.post('/api/matrix', async (c) => {
@@ -44,35 +101,45 @@ app.post('/api/matrix', async (c) => {
       }, 500)
     }
 
-    // Gemini API 호출
-    const SYSTEM_PROMPT = `당신은 학습 자료 분석 전문가입니다.
+    const targets = computeTargets(text)
 
-주어진 텍스트를 분석하여 다음 JSON 형식으로 응답하세요:
+    // 프롬프트: 50/60/70% ±2% 범위 + 문맥 우선
+    const SYSTEM_PROMPT = `너는 "학습용 요약 엔진"이다. 아래 원문을 요약하되, "내용 맥락 우선"으로 자연스럽게 끊어서 요약하라.
+요약 길이 규칙:
+- 간단 요약(50%): 공백 제외 문자수 기준 ${targets.r50.min}~${targets.r50.max}자 (목표 ${targets.r50.target})
+- 표준 요약(60%): 공백 제외 문자수 기준 ${targets.r60.min}~${targets.r60.max}자 (목표 ${targets.r60.target})
+- 상세 요약(70%): 공백 제외 문자수 기준 ${targets.r70.min}~${targets.r70.max}자 (목표 ${targets.r70.target})
+※ 길이는 정확히 맞추려 억지로 자르지 말고, '문장/의미 단위'로 자연스럽게 요약하라.
+※ 불필요한 수식/군더더기 제거, 핵심 개념/인과/절차 중심.
 
+출력은 "오직 JSON"만 반환하라. 마크다운 금지.
+
+JSON 스키마:
 {
   "summary": {
-    "simple": "초등학생도 이해할 수 있는 1-2문장 요약",
-    "detailed": "핵심 내용을 포함한 3-5문장 요약",
-    "technical": "전문 용어를 사용한 정확한 요약"
+    "simple": "간단 요약(50%)",
+    "detailed": "표준 요약(60%)",
+    "technical": "상세 요약(70%)"
   },
   "structure": {
-    "mainTopic": "주제",
-    "subTopics": ["하위주제1", "하위주제2", ...]
+    "mainTopic": "핵심 주제 1문장",
+    "subTopics": ["하위 주제 3~6개"]
   },
   "pointMap": [
     {
-      "id": "unique-id-1",
-      "concept": "개념명",
-      "definition": "정의",
+      "id": "node-1",
+      "concept": "중앙/핵심 개념",
+      "definition": "정의 또는 핵심 설명",
       "importance": "high|medium|low",
-      "relatedConcepts": ["관련개념1", "관련개념2"]
+      "relatedConcepts": ["연결 개념 2~5개"]
     }
   ]
 }
 
-반드시 유효한 JSON만 응답하세요. 설명이나 추가 텍스트 없이 JSON만 출력하세요.`
+원문:
+"""${text}"""`
 
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash-exp:generateContent?key=${apiKey}`
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`
 
     const response = await fetch(geminiUrl, {
       method: 'POST',
@@ -84,13 +151,14 @@ app.post('/api/matrix', async (c) => {
           {
             parts: [
               {
-                text: `${SYSTEM_PROMPT}\n\n분석할 텍스트:\n${text}`
+                text: SYSTEM_PROMPT
               }
             ]
           }
         ],
         generationConfig: {
-          temperature: 0.7,
+          temperature: 0.2,
+          topP: 0.9,
           maxOutputTokens: 2048
         }
       })
@@ -128,7 +196,6 @@ app.post('/api/matrix', async (c) => {
     // JSON 파싱 시도
     let parsedData
     try {
-      // 마크다운 코드 블록 제거 (```json ... ```)
       const cleanedText = textResponse
         .replace(/```json\s*/g, '')
         .replace(/```\s*/g, '')
@@ -152,6 +219,15 @@ app.post('/api/matrix', async (c) => {
         }
       }, 500)
     }
+
+    // 서버 측 길이 강제 (상한선 초과 시 문맥 단위로 절단)
+    const sSimple = safeString(parsedData.summary.simple)
+    const sDetailed = safeString(parsedData.summary.detailed)
+    const sTechnical = safeString(parsedData.summary.technical)
+
+    parsedData.summary.simple = enforceMax(sSimple, targets.r50.max)
+    parsedData.summary.detailed = enforceMax(sDetailed, targets.r60.max)
+    parsedData.summary.technical = enforceMax(sTechnical, targets.r70.max)
 
     return c.json({
       ok: true,
