@@ -10,7 +10,8 @@ let appState = {
   // Result View 상태
   summaryLevel: 'standard', // brief / standard / detail
   displayMode: 'summary', // summary / structure / mindmap
-  expandedNodes: new Set() // 펼쳐진 마인드맵 노드 ID
+  expandedNodes: new Set(), // 펼쳐진 마인드맵 노드 ID (아코디언, 사용 안 함)
+  selectedMindmapNodeId: null // SVG 마인드맵 선택 노드
 };
 
 // 요청 경쟁 방지용 requestId
@@ -345,25 +346,514 @@ function normalizeImportance(importance) {
   return 'medium';
 }
 
-function toggleMindmapNode(nodeId) {
-  if (appState.expandedNodes.has(nodeId)) {
-    appState.expandedNodes.delete(nodeId);
-  } else {
-    appState.expandedNodes.add(nodeId);
+// ===============================
+// Mindmap SVG Engine (Ticket 7)
+// ===============================
+
+// [A] SVG 텍스트 안전 처리 (innerHTML 금지, textContent만 사용)
+function safeText(s) {
+  if (s == null) return '';
+  return String(s).replace(/\s+/g, ' ').trim();
+}
+
+// 중요도 점수
+function importanceScore(imp) {
+  if (imp === 'high') return 3;
+  if (imp === 'medium') return 2;
+  return 1;
+}
+
+// id 생성(안정적)
+function slugId(prefix, s) {
+  const base = safeText(s).toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')  // 유니코드 문자/숫자만 남기고 -
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${prefix}-${base || 'x'}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+// [B] pointMap -> graph(nodes, links)
+// Level 규칙(권장, 단순/명확):
+// - brief: central + high
+// - standard: central + high + medium
+// - detail: central + all
+function buildMindmapGraph(pointMap, level) {
+  const raw = Array.isArray(pointMap) ? pointMap : [];
+  if (raw.length === 0) {
+    return { nodes: [], links: [], centralId: null };
   }
-  
-  const contentEl = document.getElementById(`mindmap-content-${nodeId}`);
-  const iconEl = document.getElementById(`mindmap-icon-${nodeId}`);
-  
-  if (contentEl && iconEl) {
-    if (appState.expandedNodes.has(nodeId)) {
-      contentEl.style.display = 'block';
-      iconEl.className = 'fas fa-chevron-down';
-    } else {
-      contentEl.style.display = 'none';
-      iconEl.className = 'fas fa-chevron-right';
+
+  // central: 1) importance high 중 첫 번째, 없으면 첫 노드
+  const centralRaw =
+    raw.find(p => p && p.importance === 'high') || raw[0];
+
+  // 포함 필터
+  const allow = (p) => {
+    if (!p) return false;
+    if (p === centralRaw) return true;
+    if (level === 'brief') return p.importance === 'high';
+    if (level === 'standard') return p.importance === 'high' || p.importance === 'medium';
+    return true; // detail
+  };
+
+  // concept -> nodeId 매핑
+  const conceptToId = new Map();
+  const nodes = [];
+
+  // 1차: 포함되는 pointMap 노드 등록
+  for (const p of raw) {
+    if (!allow(p)) continue;
+    const concept = safeText(p.concept);
+    const id = p.id ? safeText(p.id) : slugId('node', concept);
+    const node = {
+      id,
+      concept,
+      definition: safeText(p.definition),
+      importance: p.importance || 'low',
+      relatedConcepts: Array.isArray(p.relatedConcepts) ? p.relatedConcepts.map(safeText) : [],
+      // layout fields:
+      x: 0, y: 0, r: 0
+    };
+    nodes.push(node);
+    if (concept) conceptToId.set(concept, id);
+  }
+
+  const centralId = (centralRaw && (centralRaw.id ? safeText(centralRaw.id) : conceptToId.get(safeText(centralRaw.concept))))
+    || nodes[0].id;
+
+  // 2차: links 생성 (relatedConcepts가 nodes 내 concept과 매칭될 때만)
+  // - central과의 연결을 우선 생성
+  const links = [];
+  const nodeById = new Map(nodes.map(n => [n.id, n]));
+
+  function addLink(a, b, kind) {
+    if (!a || !b || a === b) return;
+    const key = a < b ? `${a}__${b}` : `${b}__${a}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    links.push({ source: a, target: b, kind: kind || 'rel' });
+  }
+
+  const seen = new Set();
+
+  for (const n of nodes) {
+    // central과의 직접 연결: brief/standard에서 구조 명확
+    if (n.id !== centralId) addLink(centralId, n.id, 'hub');
+
+    // relatedConcepts 기반 연결 (detail에서 특히 풍부)
+    if (level === 'detail') {
+      for (const rc of n.relatedConcepts) {
+        const targetId = conceptToId.get(rc);
+        if (targetId && nodeById.has(targetId)) {
+          addLink(n.id, targetId, 'rel');
+        }
+      }
     }
   }
+
+  return { nodes, links, centralId };
+}
+
+// [C] 방사형 배치 + 간단 충돌 완화(relax)
+function radialLayout(graph, opts = {}) {
+  const nodes = graph.nodes;
+  const links = graph.links;
+  const centralId = graph.centralId;
+  if (!nodes || nodes.length === 0) return graph;
+
+  const cfg = {
+    centerX: 0,
+    centerY: 0,
+    baseRadius: 140,
+    ringGap: 120,
+    nodeRadius: 26,
+    centralRadius: 34,
+    ...opts
+  };
+
+  // 기본 반지름(중요도에 따라 크기 변화)
+  for (const n of nodes) {
+    const score = importanceScore(n.importance);
+    n.r = cfg.nodeRadius + (score - 1) * 6; // low 26 / med 32 / high 38 근처
+  }
+
+  const central = nodes.find(n => n.id === centralId) || nodes[0];
+  central.x = cfg.centerX;
+  central.y = cfg.centerY;
+  central.r = cfg.centralRadius + 6; // 중앙 강조
+
+  // 중앙 제외 노드 정렬: 중요도 내림차순, 글자 길이 짧은 순(시각적 안정)
+  const others = nodes.filter(n => n.id !== central.id).sort((a, b) => {
+    const d = importanceScore(b.importance) - importanceScore(a.importance);
+    if (d !== 0) return d;
+    return a.concept.length - b.concept.length;
+  });
+
+  // 1링: high/medium 위주, 2링: 나머지 (노드 수에 따라 자동)
+  const ring1Count = Math.min(10, Math.max(6, Math.ceil(others.length * 0.55)));
+  const ring1 = others.slice(0, ring1Count);
+  const ring2 = others.slice(ring1Count);
+
+  function placeRing(ringNodes, radius) {
+    const N = ringNodes.length;
+    if (N === 0) return;
+    for (let i = 0; i < N; i++) {
+      const ang = (Math.PI * 2 * i) / N - Math.PI / 2; // 위쪽 시작
+      ringNodes[i].x = cfg.centerX + Math.cos(ang) * radius;
+      ringNodes[i].y = cfg.centerY + Math.sin(ang) * radius;
+    }
+  }
+
+  placeRing(ring1, cfg.baseRadius);
+  placeRing(ring2, cfg.baseRadius + cfg.ringGap);
+
+  // 링크 기반 간단 당김(중앙/연관) + 충돌 완화
+  relaxLayout(nodes, links, {
+    iterations: 90,
+    linkStrength: 0.012,
+    repulseStrength: 1100,
+    padding: 10
+  });
+
+  return graph;
+}
+
+function relaxLayout(nodes, links, opts) {
+  const cfg = {
+    iterations: 80,
+    linkStrength: 0.01,
+    repulseStrength: 900,
+    padding: 8,
+    ...opts
+  };
+
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const pairs = [];
+
+  // 충돌 체크 pairs(전체 O(n^2)지만 n이 크지 않다는 전제)
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) pairs.push([nodes[i], nodes[j]]);
+  }
+
+  for (let it = 0; it < cfg.iterations; it++) {
+    // 1) 링크 스프링
+    for (const e of links) {
+      const a = byId.get(e.source);
+      const b = byId.get(e.target);
+      if (!a || !b) continue;
+
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+      const desired = (e.kind === 'hub') ? 220 : 260; // 중앙 연결은 좀 더 가깝게
+      const f = (dist - desired) * cfg.linkStrength;
+
+      const ux = dx / dist;
+      const uy = dy / dist;
+
+      // 중앙 고정에 가까운 효과(중앙은 조금 덜 움직이게)
+      const aw = (e.kind === 'hub') ? 0.25 : 0.5;
+      const bw = (e.kind === 'hub') ? 0.75 : 0.5;
+
+      a.x += ux * f * aw;
+      a.y += uy * f * aw;
+      b.x -= ux * f * bw;
+      b.y -= uy * f * bw;
+    }
+
+    // 2) 노드 반발 + 충돌 해결
+    for (const [a, b] of pairs) {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.max(1, Math.hypot(dx, dy));
+
+      // 반발
+      const rep = cfg.repulseStrength / (dist * dist);
+      const ux = dx / dist;
+      const uy = dy / dist;
+
+      a.x -= ux * rep;
+      a.y -= uy * rep;
+      b.x += ux * rep;
+      b.y += uy * rep;
+
+      // 충돌(겹치면 밀기)
+      const minDist = a.r + b.r + cfg.padding;
+      if (dist < minDist) {
+        const push = (minDist - dist) * 0.5;
+        a.x -= ux * push;
+        a.y -= uy * push;
+        b.x += ux * push;
+        b.y += uy * push;
+      }
+    }
+  }
+}
+
+// [D] SVG 렌더 + 인터랙션 (hover/click + 하단 패널)
+function renderMindmapSVG(mountEl, graph, uiState) {
+  mountEl.innerHTML = ''; // SVG는 재렌더 방식(간단/안정)
+
+  const nodes = graph.nodes || [];
+  const links = graph.links || [];
+  const centralId = graph.centralId;
+
+  if (!nodes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'p-4 text-sm opacity-80';
+    empty.textContent = '마인드맵 데이터가 없습니다.';
+    mountEl.appendChild(empty);
+    return;
+  }
+
+  // 컨테이너
+  const wrap = document.createElement('div');
+  wrap.className = 'w-full';
+  mountEl.appendChild(wrap);
+
+  // SVG
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', '100%');
+  svg.setAttribute('height', '420');
+  svg.setAttribute('viewBox', '-420 -260 840 520');
+  svg.style.display = 'block';
+  svg.style.borderRadius = '16px';
+  svg.style.background = 'rgba(15, 23, 42, 0.35)'; // 기존 톤 유지
+  svg.style.border = '1px solid rgba(148, 163, 184, 0.2)';
+  wrap.appendChild(svg);
+
+  const gLinks = document.createElementNS(svg.namespaceURI, 'g');
+  const gNodes = document.createElementNS(svg.namespaceURI, 'g');
+  svg.appendChild(gLinks);
+  svg.appendChild(gNodes);
+
+  const byId = new Map(nodes.map(n => [n.id, n]));
+
+  // 하단 상세 패널
+  const panel = document.createElement('div');
+  panel.className = 'mt-3 p-4 rounded-2xl border border-slate-700/40 bg-slate-900/40';
+  wrap.appendChild(panel);
+
+  function setPanel(n) {
+    if (!n) {
+      panel.innerHTML = '';
+      const p = document.createElement('div');
+      p.className = 'text-sm opacity-80';
+      p.textContent = '노드를 클릭하면 여기에서 정의/연결 개념을 볼 수 있습니다.';
+      panel.appendChild(p);
+      return;
+    }
+
+    panel.innerHTML = '';
+
+    const title = document.createElement('div');
+    title.className = 'text-base font-semibold';
+    title.textContent = n.concept || '(개념)';
+    panel.appendChild(title);
+
+    const meta = document.createElement('div');
+    meta.className = 'mt-1 text-xs opacity-80';
+    meta.textContent = `중요도: ${n.importance || 'low'} · 연결: ${countNeighbors(n.id)}`;
+    panel.appendChild(meta);
+
+    const def = document.createElement('div');
+    def.className = 'mt-3 text-sm leading-6';
+    def.textContent = n.definition || '정의 정보가 없습니다.';
+    panel.appendChild(def);
+
+    const rel = document.createElement('div');
+    rel.className = 'mt-3 text-xs opacity-90';
+    const rc = Array.isArray(n.relatedConcepts) ? n.relatedConcepts.filter(Boolean) : [];
+    rel.textContent = rc.length ? `관련 개념: ${rc.slice(0, 10).join(', ')}` : '관련 개념: 없음';
+    panel.appendChild(rel);
+  }
+
+  function countNeighbors(id) {
+    let c = 0;
+    for (const e of links) if (e.source === id || e.target === id) c++;
+    return c;
+  }
+
+  // 링크 path 생성(곡선 베지어)
+  function linkPath(a, b) {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+
+    // 수직/수평 어느 쪽이든 살짝 휘게
+    const norm = Math.max(1, Math.hypot(dx, dy));
+    const nx = -dy / norm;
+    const ny = dx / norm;
+
+    // 중앙 연결은 덜 휘게, rel은 더 휘게
+    const curve = (a.id === centralId || b.id === centralId) ? 18 : 32;
+
+    const cx = mx + nx * curve;
+    const cy = my + ny * curve;
+
+    return `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
+  }
+
+  // 스타일(색 지정 대신 opacity/lineWidth 중심)
+  function applyLinkStyle(pathEl, kind) {
+    pathEl.setAttribute('fill', 'none');
+    pathEl.setAttribute('stroke', 'rgba(226, 232, 240, 0.35)');
+    pathEl.setAttribute('stroke-width', kind === 'hub' ? '2' : '1.4');
+  }
+
+  function applyNodeStyle(circleEl, n, isSelected, isHovered) {
+    const imp = n.importance || 'low';
+    const baseOpacity = (imp === 'high') ? 0.95 : (imp === 'medium') ? 0.8 : 0.7;
+
+    // stroke
+    circleEl.setAttribute('stroke', 'rgba(226, 232, 240, 0.55)');
+    circleEl.setAttribute('stroke-width', (n.id === centralId) ? '3' : '2');
+
+    // fill(색은 고정하지 않고 톤만 유지: opacity 차이로 구분)
+    circleEl.setAttribute('fill', 'rgba(59, 130, 246, 0.22)'); // 동일 톤
+    circleEl.setAttribute('fill-opacity', String(baseOpacity));
+
+    if (isSelected) {
+      circleEl.setAttribute('stroke', 'rgba(250, 204, 21, 0.95)');
+      circleEl.setAttribute('stroke-width', '3.2');
+    } else if (isHovered) {
+      circleEl.setAttribute('stroke', 'rgba(125, 211, 252, 0.95)');
+      circleEl.setAttribute('stroke-width', '3');
+    }
+  }
+
+  // 상태
+  let hoveredId = null;
+  let selectedId = uiState && uiState.selectedMindmapNodeId ? uiState.selectedMindmapNodeId : null;
+
+  // 렌더: links
+  const linkEls = [];
+  for (const e of links) {
+    const a = byId.get(e.source);
+    const b = byId.get(e.target);
+    if (!a || !b) continue;
+
+    const p = document.createElementNS(svg.namespaceURI, 'path');
+    p.setAttribute('d', linkPath(a, b));
+    applyLinkStyle(p, e.kind);
+
+    // hover 강조(링크도 반응)
+    p.addEventListener('mouseenter', () => {
+      p.setAttribute('stroke', 'rgba(226, 232, 240, 0.7)');
+      p.setAttribute('stroke-width', e.kind === 'hub' ? '2.6' : '2.0');
+    });
+    p.addEventListener('mouseleave', () => {
+      applyLinkStyle(p, e.kind);
+      syncHighlight();
+    });
+
+    gLinks.appendChild(p);
+    linkEls.push({ el: p, edge: e });
+  }
+
+  // 렌더: nodes
+  const nodeEls = new Map();
+
+  for (const n of nodes) {
+    const group = document.createElementNS(svg.namespaceURI, 'g');
+    group.setAttribute('cursor', 'pointer');
+
+    // 클릭 영역(투명 큰 원)
+    const hit = document.createElementNS(svg.namespaceURI, 'circle');
+    hit.setAttribute('cx', n.x);
+    hit.setAttribute('cy', n.y);
+    hit.setAttribute('r', Math.max(22, n.r + 10));
+    hit.setAttribute('fill', 'transparent');
+
+    const c = document.createElementNS(svg.namespaceURI, 'circle');
+    c.setAttribute('cx', n.x);
+    c.setAttribute('cy', n.y);
+    c.setAttribute('r', n.r);
+
+    const t = document.createElementNS(svg.namespaceURI, 'text');
+    t.setAttribute('x', n.x);
+    t.setAttribute('y', n.y + 5);
+    t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('font-size', (n.id === centralId) ? '13' : '12');
+    t.setAttribute('fill', 'rgba(248, 250, 252, 0.95)');
+    t.style.userSelect = 'none';
+    t.textContent = safeText(n.concept).slice(0, 10) || '개념';
+
+    // 이벤트
+    group.addEventListener('mouseenter', () => {
+      hoveredId = n.id;
+      syncHighlight();
+    });
+    group.addEventListener('mouseleave', () => {
+      hoveredId = null;
+      syncHighlight();
+    });
+    group.addEventListener('click', () => {
+      selectedId = n.id;
+      if (uiState) uiState.selectedMindmapNodeId = n.id;
+      setPanel(n);
+      syncHighlight();
+    });
+
+    group.appendChild(hit);
+    group.appendChild(c);
+    group.appendChild(t);
+    gNodes.appendChild(group);
+
+    nodeEls.set(n.id, { group, circle: c, text: t, node: n });
+  }
+
+  function isNeighbor(aId, bId) {
+    for (const e of links) {
+      if ((e.source === aId && e.target === bId) || (e.source === bId && e.target === aId)) return true;
+    }
+    return false;
+  }
+
+  function syncHighlight() {
+    for (const [id, obj] of nodeEls) {
+      const isSel = id === selectedId;
+      const isHov = id === hoveredId;
+
+      applyNodeStyle(obj.circle, obj.node, isSel, isHov);
+
+      // 비선택/비호버 상태에서 약간 흐리게(선택이 있을 때만)
+      if (selectedId && !isSel && !isNeighbor(id, selectedId)) {
+        obj.group.setAttribute('opacity', '0.35');
+      } else if (hoveredId && !isHov && !isNeighbor(id, hoveredId)) {
+        obj.group.setAttribute('opacity', '0.55');
+      } else {
+        obj.group.setAttribute('opacity', '1');
+      }
+    }
+
+    // 링크도 강조/흐림
+    for (const { el, edge } of linkEls) {
+      const activeA = selectedId || hoveredId;
+      if (!activeA) {
+        // 기본
+        applyLinkStyle(el, edge.kind);
+        el.setAttribute('opacity', '1');
+      } else {
+        const touched = (edge.source === activeA || edge.target === activeA);
+        el.setAttribute('opacity', touched ? '1' : '0.25');
+        if (touched) {
+          el.setAttribute('stroke', 'rgba(226, 232, 240, 0.75)');
+          el.setAttribute('stroke-width', edge.kind === 'hub' ? '2.6' : '2.0');
+        } else {
+          applyLinkStyle(el, edge.kind);
+        }
+      }
+    }
+  }
+
+  // 초기 패널
+  if (selectedId && byId.has(selectedId)) setPanel(byId.get(selectedId));
+  else setPanel(null);
+
+  // 초기 스타일 동기화
+  syncHighlight();
 }
 
 // ============================================
@@ -721,70 +1211,8 @@ const views = {
           `;
         }
       } else if (appState.displayMode === 'mindmap') {
-        // 마인드맵 모드
-        if (!pointMap || pointMap.length === 0) {
-          contentHTML = '<p class="text-gray-500 text-center py-8">마인드맵 데이터가 없습니다.</p>';
-        } else {
-          contentHTML = `
-            <div class="space-y-3">
-              ${pointMap.map(point => {
-                const normalizedImportance = normalizeImportance(point.importance);
-                const importanceColors = {
-                  high: 'bg-red-100 text-red-700 border-red-300',
-                  medium: 'bg-yellow-100 text-yellow-700 border-yellow-300',
-                  low: 'bg-green-100 text-green-700 border-green-300'
-                };
-                const importanceLabels = {
-                  high: '높음',
-                  medium: '중간',
-                  low: '낮음'
-                };
-                const isExpanded = appState.expandedNodes.has(point.id);
-                
-                return `
-                  <div class="border-2 border-gray-200 rounded-lg overflow-hidden hover:border-orange-400 transition">
-                    <button 
-                      class="w-full p-4 flex items-center justify-between bg-white hover:bg-gray-50 text-left"
-                      onclick="toggleMindmapNode('${escapeHTML(point.id)}')"
-                    >
-                      <div class="flex items-center gap-3">
-                        <i id="mindmap-icon-${escapeHTML(point.id)}" class="fas ${isExpanded ? 'fa-chevron-down' : 'fa-chevron-right'} text-gray-400"></i>
-                        <h4 class="font-bold text-gray-800 text-lg">${escapeHTML(point.concept) || '개념 없음'}</h4>
-                      </div>
-                      <span class="px-3 py-1 text-xs font-bold rounded border ${importanceColors[normalizedImportance]}">
-                        ${importanceLabels[normalizedImportance]}
-                      </span>
-                    </button>
-                    
-                    <div 
-                      id="mindmap-content-${escapeHTML(point.id)}" 
-                      class="p-4 bg-gray-50 border-t border-gray-200"
-                      style="display: ${isExpanded ? 'block' : 'none'}"
-                    >
-                      <div class="mb-3">
-                        <span class="font-semibold text-gray-700">정의:</span>
-                        <p class="text-gray-600 mt-1">${escapeHTML(point.definition) || '정의 없음'}</p>
-                      </div>
-                      
-                      ${point.relatedConcepts && point.relatedConcepts.length > 0 ? `
-                        <div>
-                          <span class="font-semibold text-gray-700">관련 개념:</span>
-                          <div class="flex flex-wrap gap-2 mt-2">
-                            ${point.relatedConcepts.map(rc => `
-                              <span class="px-3 py-1 bg-blue-100 text-blue-700 text-sm rounded-full border border-blue-300">
-                                ${escapeHTML(rc)}
-                              </span>
-                            `).join('')}
-                          </div>
-                        </div>
-                      ` : '<p class="text-gray-400 text-sm">관련 개념 없음</p>'}
-                    </div>
-                  </div>
-                `;
-              }).join('')}
-            </div>
-          `;
-        }
+        // 마인드맵 모드 (SVG 인터랙티브 그래프)
+        contentHTML = '<div id="mindmap-svg-container"></div>';
       }
       
       return `
@@ -919,6 +1347,16 @@ const views = {
           appState.displayMode = 'mindmap';
           navManager.render();
         });
+      }
+
+      // SVG 마인드맵 렌더링 (displayMode === 'mindmap'일 때)
+      if (appState.displayMode === 'mindmap') {
+        const container = document.getElementById('mindmap-svg-container');
+        if (container && appState.matrixData && appState.matrixData.pointMap) {
+          const graph = buildMindmapGraph(appState.matrixData.pointMap, appState.summaryLevel);
+          radialLayout(graph);
+          renderMindmapSVG(container, graph, appState);
+        }
       }
 
       const btnGenerateQuiz = document.getElementById('btn-generate-quiz');
@@ -1248,12 +1686,10 @@ document.getElementById('nav-forward').addEventListener('click', () => {
   navManager.navForward();
 });
 
-// Make toggleMindmapNode globally accessible
-window.toggleMindmapNode = toggleMindmapNode;
-
 // Initial render
 navManager.render();
 
 console.log('App initialized. Views:', Object.keys(views));
-console.log('Workers Proxy API integrated: /api/matrix, /api/quiz');
+console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
 console.log('Result View: summaryLevel + displayMode controls ready');
+console.log('SVG Mindmap Engine: Ticket 7 integrated');
