@@ -6,6 +6,36 @@
   if (window.__STT_MANAGER__) return;
   window.__STT_MANAGER__ = true;
 
+  // ✅ textarea 자동 탐색 (앱 구조가 바뀌어도 살아남게)
+  function findBestTextarea() {
+    const candidates = [
+      '#input-text',
+      '#input-textarea',
+      '#text-input',
+      '#main-textarea',
+      'textarea[data-input="main"]',
+      'textarea'
+    ];
+    for (const sel of candidates) {
+      const el = document.querySelector(sel);
+      if (el && el.tagName === 'TEXTAREA') return el;
+    }
+    return null;
+  }
+
+  // ✅ STT -> textarea 안전 삽입 (InputCore 없어도 동작)
+  function insertAtCursor(textarea, chunk) {
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? textarea.value.length;
+    const end = textarea.selectionEnd ?? textarea.value.length;
+    const before = textarea.value.slice(0, start);
+    const after = textarea.value.slice(end);
+    textarea.value = before + chunk + after;
+    const next = start + chunk.length;
+    textarea.selectionStart = textarea.selectionEnd = next;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
   /**
    * STT preview 엘리먼트 확보
    */
@@ -39,6 +69,7 @@
       this.state = 'idle'; // 'idle' | 'recording' | 'processing'
       this.onStateChange = null; // 콜백
       this.previewEl = null;
+      this._fallbackTextarea = null; // ✅ 폴백 textarea
     }
 
     /**
@@ -48,6 +79,41 @@
       this.inputCore = inputCore;
       this.previewEl = ensurePreviewEl();
       console.log('[STTManager] InputCore connected');
+    }
+
+    // ✅ 외부에서 연결
+    connectInputCore(inputCore) {
+      this.inputCore = inputCore || null;
+      console.log('[STTManager] InputCore connected:', !!this.inputCore);
+    }
+
+    // ✅ 자동 연결(자기복구): InputCore가 있으면 연결, 없으면 textarea 폴백
+    _ensureConnected() {
+      if (this.inputCore) return true;
+
+      // 1) 전역 inputCore 인스턴스가 있으면 연결
+      if (window.inputCore) {
+        this.connectInputCore(window.inputCore);
+        return true;
+      }
+
+      // 2) InputCore 클래스만 있으면 textarea 찾아서 인스턴스 생성 후 연결
+      if (window.InputCore) {
+        const ta = findBestTextarea();
+        if (ta) {
+          try {
+            window.inputCore = new window.InputCore(ta);
+            this.connectInputCore(window.inputCore);
+            return true;
+          } catch (e) {
+            console.warn('[STTManager] Failed to create InputCore, fallback to textarea insert', e);
+          }
+        }
+      }
+
+      // 3) 최후: textarea 직접 삽입 폴백
+      this._fallbackTextarea = this._fallbackTextarea || findBestTextarea();
+      return !!this._fallbackTextarea;
     }
 
     /**
@@ -71,6 +137,9 @@
         console.warn('[STTManager] Already recording or processing');
         return false;
       }
+
+      // ✅ start 직전에 반드시 연결 보장
+      this._ensureConnected();
 
       try {
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -151,11 +220,6 @@
      * 인식 결과 처리
      */
     handleResult(event) {
-      if (!this.inputCore) {
-        console.warn('[STTManager] InputCore not connected');
-        return;
-      }
-
       let interimTranscript = '';
       let finalTranscript = '';
 
@@ -170,16 +234,38 @@
         }
       }
 
-      // ✅ Interim 결과: textarea 덮지 않음, preview만 표시
-      if (interimTranscript) {
-        this.inputCore.applyInterim(interimTranscript);
-        this._setPreview(interimTranscript);
-      }
+      // ✅ InputCore 있으면 그쪽으로, 없으면 textarea에 직접 삽입
+      if (this.inputCore && typeof this.inputCore.applyInterim === 'function') {
+        // Interim 결과: textarea 덮지 않음, preview만 표시
+        if (interimTranscript) {
+          this.inputCore.applyInterim(interimTranscript);
+          this._setPreview(interimTranscript);
+        }
 
-      // ✅ Final 결과: textarea에 확정 반영
-      if (finalTranscript) {
-        this.inputCore.applyFinal(finalTranscript);
-        this._setPreview('');
+        // Final 결과: textarea에 확정 반영
+        if (finalTranscript) {
+          this.inputCore.applyFinal(finalTranscript);
+          this._setPreview('');
+        }
+      } else if (this.inputCore && typeof this.inputCore.insertTextAtCursor === 'function') {
+        // 어떤 버전은 insertTextAtCursor를 씀
+        if (interimTranscript) {
+          this._setPreview(interimTranscript);
+        }
+        if (finalTranscript) {
+          this.inputCore.insertTextAtCursor(finalTranscript);
+          this._setPreview('');
+        }
+      } else {
+        // 폴백: textarea 직접 삽입 (final만 넣는 게 안전)
+        if (interimTranscript) {
+          this._setPreview(interimTranscript);
+        }
+        if (finalTranscript) {
+          this._fallbackTextarea = this._fallbackTextarea || findBestTextarea();
+          insertAtCursor(this._fallbackTextarea, finalTranscript);
+          this._setPreview('');
+        }
       }
     }
 
