@@ -2140,6 +2140,23 @@ const views = {
         // 전역 상태에 저장
         appState.matrixData = matrixData;
         
+        // ✅ PATCH B: 분석 성공 시 입력창 자동 정리
+        if (matrixData) {
+          console.log('[PATCH-B] Clearing input after successful analysis');
+          
+          // appState 초기화
+          appState.inputText = '';
+          
+          // textarea 초기화 (다음 뷰 렌더링 시 반영됨)
+          setTimeout(() => {
+            const textarea = document.querySelector('textarea#input-text');
+            if (textarea) {
+              textarea.value = '';
+              console.log('[PATCH-B] Textarea cleared');
+            }
+          }, 100);
+        }
+        
         progressBar.style.width = '100%';
         statusText.textContent = '분석 완료!';
         
@@ -2217,8 +2234,24 @@ const views = {
     render: () => {
       const data = appState.matrixData;
       
-      // 데이터 방어: matrixData가 없으면 input으로 복귀
+      // ✅ PATCH A: 데이터 방어 - matrixData null 시 STT 텍스트 존재 여부 확인
       if (!data) {
+        // STT 텍스트가 있으면 에러 메시지 차단 (분석 진행 중일 가능성)
+        if (appState.inputText && appState.inputText.trim()) {
+          console.warn('[PATCH-A] MatrixData null but inputText exists – suppress error message');
+          console.log('[PATCH-A] inputText length:', appState.inputText.length);
+          
+          // 임시 대기 메시지
+          return `
+            <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
+              <i class="fas fa-spinner fa-spin text-6xl text-blue-500 mb-4"></i>
+              <h2 class="text-2xl font-bold text-gray-800 mb-4">분석 준비 중...</h2>
+              <p class="text-gray-600 mb-6">입력된 텍스트를 분석하고 있습니다.</p>
+            </div>
+          `;
+        }
+        
+        // inputText도 없으면 정상적인 에러 메시지 표시
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
             <i class="fas fa-exclamation-triangle text-6xl text-yellow-500 mb-4"></i>
@@ -3166,6 +3199,62 @@ function bootstrapApp() {
   console.log('[BOOT] Step 4: FixedResultControls 초기화');
   FixedResultControls.initOnce();
   console.log('[BOOT] ✅ FixedResultControls 초기화 완료');
+
+  // ✅ PATCH C: 🧽 지우개 버튼 추가
+  console.log('[BOOT] Step 4.5: 지우개 버튼 추가');
+  (function ADD_ERASER_BUTTON() {
+    const nav = document.getElementById('nav-bar');
+    if (!nav || document.getElementById('btn-eraser')) {
+      console.log('[ERASER] 버튼 이미 존재하거나 nav-bar 없음');
+      return;
+    }
+
+    const btn = document.createElement('button');
+    btn.id = 'btn-eraser';
+    btn.innerHTML = '<i class="fas fa-eraser mr-2"></i>지우기';
+    btn.className = 'px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600';
+    btn.title = '입력 내용 전체 삭제';
+
+    btn.onclick = () => {
+      console.log('[ERASER] 🧽 Clear all input');
+
+      // 1) 전역 상태 초기화
+      appState.inputText = '';
+      appState.matrixData = null;
+      appState.quizData = null;
+
+      // 2) textarea 초기화
+      const textarea = document.querySelector('textarea#input-text');
+      if (textarea) {
+        textarea.value = '';
+        console.log('[ERASER] Textarea cleared');
+      }
+
+      // 3) STT 강제 종료
+      if (typeof window.stopSTT === 'function') {
+        window.stopSTT();
+        console.log('[ERASER] STT stopped');
+      }
+
+      // 4) Home으로 이동
+      if (navManager) {
+        navManager.navTo('home');
+      }
+
+      alert('입력 내용이 모두 삭제되었습니다.');
+      console.log('[ERASER] ✅ All cleared, navigated to home');
+    };
+
+    // nav-bar의 왼쪽 버튼 그룹에 추가
+    const leftGroup = nav.querySelector('.flex.gap-2');
+    if (leftGroup) {
+      leftGroup.appendChild(btn);
+      console.log('[ERASER] ✅ 지우개 버튼 추가 완료');
+    } else {
+      nav.appendChild(btn);
+      console.log('[ERASER] ✅ 지우개 버튼 추가 완료 (fallback)');
+    }
+  })();
 
   // 4) 최초 렌더 (홈 화면)
   console.log('[BOOT] Step 5: 초기 렌더링 시작');
