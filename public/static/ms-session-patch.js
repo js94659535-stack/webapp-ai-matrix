@@ -79,15 +79,22 @@ MS.storage.delete = function (id) {
 
 /** [2] 현재 앱 상태에서 저장할 데이터 추출 (기존 appState 매핑) */
 MS.getCurrentSnapshot = function () {
-  // 기존 앱의 appState를 사용
-  const inputText = (window.appState && window.appState.inputText) || '';
-  
-  // 결과 데이터
+  // [2-1] 입력 텍스트 소스 우선순위:
+  //  1) window.appState.inputText (기존 앱 전역 상태)
+  //  2) textarea#input-text (입력 화면의 실제 textarea)
+  const ta = document.querySelector("#input-text") || document.querySelector("textarea");
+  const inputText =
+    (window.appState && typeof window.appState.inputText === "string" ? window.appState.inputText : null) ??
+    (ta ? ta.value : "");
+
+  // [2-2] 결과 탭 데이터: 기존 앱의 결과 저장 위치를 최대한 안전하게 탐색
   const results = {
     matrixData: (window.appState && window.appState.matrixData) || null,
     quizData: (window.appState && window.appState.quizData) || null,
     summaryLevel: (window.appState && window.appState.summaryLevel) || 'standard',
-    displayMode: (window.appState && window.appState.displayMode) || 'summary'
+    displayMode: (window.appState && window.appState.displayMode) || 'summary',
+    quizAnswers: (window.appState && window.appState.quizAnswers) || [],
+    currentQuizIndex: (window.appState && window.appState.currentQuizIndex) || 0
   };
 
   const charCount = inputText.length;
