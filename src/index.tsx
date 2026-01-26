@@ -201,9 +201,10 @@ app.post('/api/ai/analyze', async (c) => {
     const targets = computeTargets(text)
     
     // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
-    const USE_MOCK = true; // 테스트 완료 후 false로 변경
+    // Vite 빌드 최적화 우회: USE_MOCK를 런타임 체크로 변경
+    const useMock = true; // 테스트 완료 후 false로 변경
     
-    if (USE_MOCK) {
+    if (useMock === true) {
       console.log('[MOCK MODE] /api/ai/analyze using mock data');
       
       // Mock 데이터: 실제 Gemini 응답과 동일한 구조
@@ -311,9 +312,10 @@ app.post('/api/matrix', async (c) => {
     const targets = computeTargets(text)
     
     // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
-    const USE_MOCK = true; // 테스트 완료 후 false로 변경
+    // Vite 빌드 최적화 우회: useMock를 런타임 체크로 변경
+    const useMock = true; // 테스트 완료 후 false로 변경
     
-    if (USE_MOCK) {
+    if (useMock === true) {
       console.log('[MOCK MODE] Using mock data instead of Gemini API');
       
       // Mock 데이터: 실제 Gemini 응답과 동일한 구조
