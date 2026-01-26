@@ -159,15 +159,23 @@ class STTManager {
     this.recognition = null;
     this.isRecording = false;
     this.textarea = null;
-    this.interimText = '';
-    this.cursorPosition = 0;
     this.initialized = false;
 
+    // STT 시작 시점 스냅샷 (중복/유실 방지의 핵심)
+    this.baseText = '';
+    this.baseCursorPos = 0;
+    
+    // 누적 버퍼 (final은 계속 쌓임, interim은 임시)
+    this.finalText = '';
+    this.interimText = '';
+
+    // 재시작 제어
     this._restartTimer = null;
     this._lastStartAt = 0;
-    this._finalTextLength = 0; // 확정된 텍스트 길이 추적
-    this._permissionGranted = false; // 권한 캐싱
-    this._finalResultCache = new Set(); // 중복 방지
+    this._shouldAutoRestart = false;
+    
+    // 권한 캐싱 (모바일 반복 방지)
+    this._permissionGranted = false;
     this._isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   }
 
@@ -210,36 +218,56 @@ class STTManager {
       this.recognition.lang = 'ko-KR';
 
       this.recognition.onstart = () => {
+        // STT 시작 순간의 텍스트/커서 스냅샷 저장
+        this.baseText = this.textarea.value;
+        this.baseCursorPos = this.textarea.selectionStart ?? this.baseText.length;
+        
+        this.finalText = '';
+        this.interimText = '';
+        this.isRecording = true;
+        
         this._setStatus('🎤 인식 중...');
+        console.log('[STT] Started at cursor position:', this.baseCursorPos);
       };
 
       this.recognition.onresult = (event) => {
-        let interim = '';
-        let final = '';
+        // ✅ 핵심: event.resultIndex부터만 처리 (중복 방지)
+        let interimChunk = '';
+        let finalChunk = '';
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript || '';
-          if (event.results[i].isFinal) {
-            final += transcript;
-          } else {
-            interim += transcript;
-          }
+          const res = event.results[i];
+          const txt = (res[0]?.transcript || '');
+          
+          if (res.isFinal) finalChunk += txt;
+          else interimChunk += txt;
         }
 
-        // ✅ interim은 상태로만 표시 (textarea 건드리지 않음)
-        if (interim) {
-          this._setStatus(`🎤 인식 중: ${interim}`);
+        // 누적
+        if (finalChunk) {
+          this.finalText += finalChunk;
+          console.log('[STT] Final chunk added:', finalChunk);
         }
+        this.interimText = interimChunk;
 
-        // ✅ final만 textarea에 삽입 (중복 방지)
-        if (final) {
-          const trimmedFinal = final.trim();
-          if (trimmedFinal && !this._finalResultCache.has(trimmedFinal)) {
-            this._finalResultCache.add(trimmedFinal);
-            this.insertText(final);
-            this._setStatus('🎤 인식 중...');
-            console.log('[STT] Final inserted:', trimmedFinal.substring(0, 20) + '...');
-          }
+        // 커서 위치에 안전 삽입 (스냅샷 기준)
+        const before = this.baseText.slice(0, this.baseCursorPos);
+        const after = this.baseText.slice(this.baseCursorPos);
+        const combined = before + (this.finalText + this.interimText) + after;
+
+        // 화면 반영
+        this.textarea.value = combined;
+
+        // 커서 위치 유지 (final + interim 끝)
+        const newCursorPos = this.baseCursorPos + this.finalText.length + this.interimText.length;
+        this.textarea.selectionStart = newCursorPos;
+        this.textarea.selectionEnd = newCursorPos;
+
+        // 상태 표시
+        if (this.interimText) {
+          this._setStatus(`🎤 인식 중: ${this.interimText}`);
+        } else {
+          this._setStatus('🎤 인식 중...');
         }
       };
 
@@ -276,9 +304,9 @@ class STTManager {
       this.recognition.onend = () => {
         console.log('[STT] Recognition ended, isRecording:', this.isRecording);
         
-        // ✅ stop()으로 껐으면 재시작 금지
-        if (!this.isRecording) {
-          console.log('[STT] Stop called, not restarting');
+        // ✅ stop()으로 껐거나 shouldAutoRestart가 false면 재시작 금지
+        if (!this.isRecording || !this._shouldAutoRestart) {
+          console.log('[STT] Not restarting (stopped or disabled)');
           return;
         }
 
@@ -288,14 +316,16 @@ class STTManager {
         // ✅ 탭 비활성/포커스 없으면 재시작 지연
         if (document.hidden || !document.hasFocus()) {
           this._restartTimer = setTimeout(() => {
-            if (this.isRecording && !document.hidden) this._safeStart();
+            if (this.isRecording && this._shouldAutoRestart && !document.hidden) {
+              this._safeStart();
+            }
           }, this._isMobile ? 1000 : 800);
           return;
         }
 
         // ✅ 자동 재시작(충돌 방지)
         this._restartTimer = setTimeout(() => {
-          if (this.isRecording) {
+          if (this.isRecording && this._shouldAutoRestart) {
             console.log('[STT] Auto-restarting...');
             this._safeStart();
           }
