@@ -161,13 +161,13 @@ class STTManager {
     this.textarea = null;
     this.initialized = false;
 
-    // STT 시작 시점 스냅샷 (중복/유실 방지의 핵심)
-    this.baseText = '';
-    this.baseCursorPos = 0;
+    // ✅ STT 시작 시점 스냅샷 (불변조건 ①: 커서/덮어쓰기 유실 방지)
+    this._baseText = '';           // 녹음 시작 시점의 전체 텍스트
+    this._cursorPosition = 0;      // 녹음 시작 시점의 커서 위치
     
-    // 누적 버퍼 (final은 계속 쌓임, interim은 임시)
-    this.finalText = '';
-    this.interimText = '';
+    // ✅ 누적 버퍼 (final은 누적, interim은 현재값으로 덮어쓰기)
+    this._finalText = '';          // 확정된 텍스트 (누적)
+    this._interimText = '';        // 임시 텍스트 (매번 갱신)
 
     // 재시작 제어
     this._restartTimer = null;
@@ -220,54 +220,48 @@ class STTManager {
       this.recognition.lang = 'ko-KR';
 
       this.recognition.onstart = () => {
-        // STT 시작 순간의 텍스트/커서 스냅샷 저장
-        this.baseText = this.textarea.value;
-        this.baseCursorPos = this.textarea.selectionStart ?? this.baseText.length;
-        
-        this.finalText = '';
-        this.interimText = '';
+        // ✅ start() 시점에 이미 스냅샷 저장됨
         this.isRecording = true;
-        
         this._setStatus('🎤 인식 중...');
-        console.log('[STT] Started at cursor position:', this.baseCursorPos);
+        console.log('[STT] Started at cursor position:', this._cursorPosition);
       };
 
       this.recognition.onresult = (event) => {
-        // ✅ 핵심: event.resultIndex부터만 처리 (중복 방지)
-        let interimChunk = '';
+        // ✅ 신규 결과만 처리 (중복 방지)
         let finalChunk = '';
+        let interimChunk = '';
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const res = event.results[i];
-          const txt = (res[0]?.transcript || '');
-          
-          if (res.isFinal) finalChunk += txt;
-          else interimChunk += txt;
+          const r = event.results[i];
+          const t = (r[0] && r[0].transcript) ? r[0].transcript : '';
+          if (r.isFinal) finalChunk += t;
+          else interimChunk += t;
         }
 
-        // 누적
+        // ✅ final은 누적, interim은 덮어쓰기
         if (finalChunk) {
-          this.finalText += finalChunk;
+          this._finalText += finalChunk;
           console.log('[STT] Final chunk added:', finalChunk);
         }
-        this.interimText = interimChunk;
+        this._interimText = interimChunk; // 덮어쓰기 (누적 아님)
 
-        // 커서 위치에 안전 삽입 (스냅샷 기준)
-        const before = this.baseText.slice(0, this.baseCursorPos);
-        const after = this.baseText.slice(this.baseCursorPos);
-        const combined = before + (this.finalText + this.interimText) + after;
+        // ✅ 불변조건 ①: 커서 기준 before/after 유지 (덮어쓰기/유실 방지)
+        const base = this._baseText;
+        const pos = this._cursorPosition;
+        const before = base.slice(0, pos);
+        const after = base.slice(pos);
 
-        // 화면 반영
-        this.textarea.value = combined;
+        // ✅ 요구사항: 실시간 화면 표시 (final + interim 모두 표시)
+        this.textarea.value = before + (this._finalText + this._interimText) + after;
 
-        // 커서 위치 유지 (final + interim 끝)
-        const newCursorPos = this.baseCursorPos + this.finalText.length + this.interimText.length;
+        // ✅ 커서 위치 유지 (final + interim 끝)
+        const newCursorPos = pos + this._finalText.length + this._interimText.length;
         this.textarea.selectionStart = newCursorPos;
         this.textarea.selectionEnd = newCursorPos;
 
         // 상태 표시
-        if (this.interimText) {
-          this._setStatus(`🎤 인식 중: ${this.interimText}`);
+        if (this._interimText) {
+          this._setStatus(`🎤 인식 중: ${this._interimText}`);
         } else {
           this._setStatus('🎤 인식 중...');
         }
@@ -306,34 +300,23 @@ class STTManager {
       this.recognition.onend = () => {
         console.log('[STT] Recognition ended, isRecording:', this.isRecording);
         
-        // ✅ 기본 OFF: 자동 재시작 금지 (켤 때만 ON)
-        if (!this.isRecording || !this._shouldAutoRestart) {
-          console.log('[STT] Auto-restart disabled or stopped');
+        // ✅ 기본 OFF: 자동 재시작 금지 (Phase1에서는 안전하게 OFF)
+        if (!this._shouldAutoRestart) {
+          console.log('[STT] Auto-restart disabled');
           this.isRecording = false;
           this._setStatus('🎤 녹음이 종료되었습니다.');
           return;
         }
 
-        // ✅ 모바일: 재시작 딜레이를 더 길게 (중복 방지)
-        const restartDelay = this._isMobile ? 500 : 250;
-
-        // ✅ 탭 비활성/포커스 없으면 재시작 지연
-        if (document.hidden || !document.hasFocus()) {
+        // ✅ 자동 재시작이 켜진 경우 (명시적으로 활성화했을 때만)
+        if (this.isRecording) {
           this._restartTimer = setTimeout(() => {
-            if (this.isRecording && this._shouldAutoRestart && !document.hidden) {
+            if (this.isRecording && this._shouldAutoRestart) {
+              console.log('[STT] Auto-restarting...');
               this._safeStart();
             }
-          }, this._isMobile ? 1000 : 800);
-          return;
+          }, this._isMobile ? 500 : 250);
         }
-
-        // ✅ 자동 재시작(충돌 방지)
-        this._restartTimer = setTimeout(() => {
-          if (this.isRecording && this._shouldAutoRestart) {
-            console.log('[STT] Auto-restarting...');
-            this._safeStart();
-          }
-        }, restartDelay);
       };
 
       return true;
@@ -396,7 +379,17 @@ class STTManager {
       return; // 권한 거부 시 중단
     }
 
-    // ✅ 자동 재시작 OFF (기본값)
+    // ✅ (1) start()에서 스냅샷 + 커서 + after 보존
+    this._baseText = this.textarea.value || '';
+    this._cursorPosition = (typeof this.textarea.selectionStart === 'number')
+      ? this.textarea.selectionStart
+      : this._baseText.length;
+
+    this._finalText = '';
+    this._interimText = '';
+    this.isRecording = true;
+
+    // ✅ 자동 재시작 OFF (기본값, Phase1 안전)
     this._shouldAutoRestart = false;
     
     this._setStatus('🎤 인식 준비 중...');
@@ -419,6 +412,20 @@ class STTManager {
       this.recognition.stop();
     } catch (e) {
       console.error('[STT] Failed to stop:', e);
+    }
+
+    // ✅ (3) stop 시점에 interim까지 포함한 현재 내용을 base로 확정
+    // (다음 녹음/타이핑 기준점 갱신, 안정화)
+    this._baseText = this.textarea.value || '';
+    this._cursorPosition = (typeof this.textarea.selectionStart === 'number')
+      ? this.textarea.selectionStart
+      : this._baseText.length;
+
+    this._finalText = '';
+    this._interimText = '';
+
+    this._setStatus('🎤 녹음이 종료되었습니다.');
+    console.log('[STT] Stopped, baseText updated to current textarea value');
     }
 
     // ✅ 중복 캐시 유지 (다음 녹음에서도 중복 방지)
