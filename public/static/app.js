@@ -2950,80 +2950,61 @@ const FixedResultControls = (() => {
 // ============================================
 // Initialize Application (DOMContentLoaded wrapper)
 // ============================================
-(function initApp() {
-  // Global navManager instance
-  let navManager = null;
+// ✅ Global navManager instance (불변조건2 유지)
+const navManager = new NavigationManager();
+window.navManager = navManager;
 
-  // ✅ 필수 DOM 존재 방어
-  function assertCoreNavDOM() {
-    const requiredIds = ['view-container', 'nav-title', 'nav-back', 'nav-forward', 'nav-home'];
-    const missing = requiredIds.filter(id => !document.getElementById(id));
-    if (missing.length) {
-      console.error('[BOOT] Missing required DOM ids:', missing);
-      alert(
-        '필수 UI 요소가 누락되어 화면 전환이 작동하지 않습니다.\n' +
-        `누락된 id: ${missing.join(', ')}\n\n` +
-        'index.html(또는 레이아웃 파일)에 상단 네비와 view-container가 존재하는지 확인하세요.'
-      );
-      return false;
-    }
-    return true;
+// ✅ 중복 부트 방지
+let __BOOTSTRAPPED__ = false;
+
+function bootstrapApp() {
+  console.log('[BOOT] Starting app bootstrap...');
+
+  // ✅ 필수 DOM 체크
+  const requiredIds = ['view-container', 'nav-title', 'nav-back', 'nav-forward', 'nav-home'];
+  const missing = requiredIds.filter(id => !document.getElementById(id));
+  if (missing.length) {
+    console.error('[BOOT] Missing required DOM ids:', missing);
+    alert(
+      '필수 UI 요소가 누락되어 화면 전환이 작동하지 않습니다.\n' +
+      `누락된 id: ${missing.join(', ')}\n\n` +
+      'index.html(또는 레이아웃 파일)에 상단 네비와 view-container가 존재하는지 확인하세요.'
+    );
+    return;
   }
 
-  // ✅ DOM이 완전히 로드된 후 초기화
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', initAppNow);
-  } else {
-    initAppNow();
+  // 1) views 전부 등록
+  Object.keys(views).forEach(k => navManager.registerView(k, views[k]));
+
+  // 2) 상단 네비 버튼 연결
+  const nb = document.getElementById('nav-back');
+  const nf = document.getElementById('nav-forward');
+  const nh = document.getElementById('nav-home');
+
+  if (nb) nb.addEventListener('click', () => navManager.navBack());
+  if (nf) nf.addEventListener('click', () => navManager.navForward());
+  if (nh) nh.addEventListener('click', () => navManager.navHome());
+
+  // 3) 불변 Result Controls 초기화
+  FixedResultControls.initOnce();
+
+  // 4) 최초 렌더 (홈 화면)
+  navManager.render();
+
+  console.log('[BOOT] App initialized. Views:', Object.keys(views));
+  console.log('[BOOT] Current view:', navManager.getCurrentView());
+  console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
+  console.log('Result View: summaryLevel + displayMode controls ready');
+  console.log('SVG Mindmap Engine: Ticket 7 integrated');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (__BOOTSTRAPPED__) return;
+  __BOOTSTRAPPED__ = true;
+  try {
+    bootstrapApp();
+  } catch (e) {
+    console.error('[BOOT] bootstrap failed:', e);
+    alert('앱 초기화에 실패했습니다. 콘솔을 확인하세요.');
   }
-
-  function initAppNow() {
-    console.log('[APP] Initializing...');
-
-    // ✅ 필수 DOM 체크
-    if (!assertCoreNavDOM()) return;
-    
-    navManager = new NavigationManager();
-    window.navManager = navManager; // ✅ Expose globally for views
-
-    // Register all views
-    Object.keys(views).forEach(viewName => {
-      navManager.registerView(viewName, views[viewName]);
-    });
-
-    // Setup navigation buttons
-    const navHome = document.getElementById('nav-home');
-    const navBack = document.getElementById('nav-back');
-    const navForward = document.getElementById('nav-forward');
-
-    if (!navHome || !navBack || !navForward) {
-      console.error('[APP] Navigation buttons not found!');
-      return;
-    }
-
-    navHome.addEventListener('click', () => {
-      navManager.navHome();
-    });
-
-    navBack.addEventListener('click', () => {
-      navManager.navBack();
-    });
-
-    navForward.addEventListener('click', () => {
-      navManager.navForward();
-    });
-
-    // ✅ 불변 Result Controls 초기화 (PATCH Bundle)
-    FixedResultControls.initOnce();
-
-    // Initial render
-    navManager.render();
-
-    console.log('[BOOT] App initialized. Views:', Object.keys(views));
-    console.log('[BOOT] Current view:', navManager.getCurrentView());
-    console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
-    console.log('Result View: summaryLevel + displayMode controls ready');
-    console.log('SVG Mindmap Engine: Ticket 7 integrated');
-    console.log('[APP] navManager exposed globally as window.navManager');
-  }
-})();
+});
