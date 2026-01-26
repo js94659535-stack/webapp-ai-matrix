@@ -543,7 +543,7 @@ const sttManager = new STTManager();
 // ============================================
 // API Helper Functions
 // ============================================
-async function callMatrixAPI(text) {
+async function callMatrixAPI(text, retryCount = 0) {
   try {
     const response = await fetch('/api/matrix', {
       method: 'POST',
@@ -555,7 +555,17 @@ async function callMatrixAPI(text) {
 
     const result = await response.json();
     
+    // ✅ 429 Rate Limit 에러 시 재시도 로직
     if (!result.ok) {
+      // 429 에러이고 재시도 횟수가 3회 미만이면 대기 후 재시도
+      if (response.status === 429 && retryCount < 3) {
+        const waitTime = Math.pow(2, retryCount) * 1000; // 1초, 2초, 4초
+        console.warn(`[API] Rate limit hit (429). Retrying in ${waitTime/1000}s... (${retryCount + 1}/3)`);
+        
+        await new Promise(resolve => setTimeout(resolve, waitTime));
+        return callMatrixAPI(text, retryCount + 1);
+      }
+      
       throw new Error(result.error.message || 'Matrix API 호출 실패');
     }
 
@@ -2045,10 +2055,17 @@ const views = {
         
         progressBar.style.width = '100%';
         progressBar.style.backgroundColor = '#ef4444';
-        statusText.textContent = `분석 실패: ${error.message}`;
+        
+        // ✅ Rate Limit 에러 시 더 친절한 메시지
+        const isRateLimit = error.message && error.message.includes('429');
+        const errorMsg = isRateLimit
+          ? '⏱️ API 요청 한도 초과\n\nGemini API 무료 티어의 분당 요청 제한에 도달했습니다.\n1분 정도 기다린 후 다시 시도해주세요.'
+          : `❌ AI 분석 실패\n\n오류: ${error.message}\n\n다시 시도해주세요.`;
+        
+        statusText.textContent = isRateLimit ? '요청 한도 초과 - 잠시 후 재시도' : `분석 실패: ${error.message}`;
         
         setTimeout(() => {
-          alert(`AI 분석에 실패했습니다.\n\n오류: ${error.message}\n\n다시 시도해주세요.`);
+          alert(errorMsg);
           navManager.navBack();
         }, 2000);
       }
