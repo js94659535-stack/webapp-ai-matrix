@@ -3060,7 +3060,7 @@ const FixedResultControls = (() => {
 
     // ✅ DOM은 한 번만 생성 (재생성 금지)
     el.innerHTML = `
-      <div class="sticky top-0 z-20 bg-white border-b-2 border-gray-200">
+      <div class="sticky top-0 z-20 bg-white border-b-2 border-gray-200" data-ms-controls-wrap="1">
         <div class="max-w-6xl mx-auto p-4">
           <div class="flex items-center justify-between gap-3">
             <div class="text-lg font-bold text-gray-800 flex items-center gap-2">
@@ -3077,15 +3077,15 @@ const FixedResultControls = (() => {
             <div class="p-3 rounded-xl bg-gray-50 border border-gray-200">
               <div class="text-sm font-semibold text-gray-700 mb-2">요약 수준</div>
               <div class="flex gap-2 flex-wrap">
-                <button data-action="set-level" data-value="brief"
+                <button data-ms-action="set-level" data-ms-value="brief"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   간단
                 </button>
-                <button data-action="set-level" data-value="standard"
+                <button data-ms-action="set-level" data-ms-value="standard"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   표준
                 </button>
-                <button data-action="set-level" data-value="detail"
+                <button data-ms-action="set-level" data-ms-value="detail"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   상세
                 </button>
@@ -3096,15 +3096,15 @@ const FixedResultControls = (() => {
             <div class="p-3 rounded-xl bg-gray-50 border border-gray-200">
               <div class="text-sm font-semibold text-gray-700 mb-2">표시 모드</div>
               <div class="flex gap-2 flex-wrap">
-                <button data-action="set-mode" data-value="summary"
+                <button data-ms-action="set-mode" data-ms-value="summary"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   <i class="fas fa-file-alt mr-1"></i> 서술
                 </button>
-                <button data-action="set-mode" data-value="structure"
+                <button data-ms-action="set-mode" data-ms-value="structure"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   <i class="fas fa-sitemap mr-1"></i> 구조화
                 </button>
-                <button data-action="set-mode" data-value="mindmap"
+                <button data-ms-action="set-mode" data-ms-value="mindmap"
                   class="px-4 py-2 rounded-lg font-medium transition bg-gray-200 text-gray-700 hover:bg-gray-300">
                   <i class="fas fa-project-diagram mr-1"></i> 마인드맵
                 </button>

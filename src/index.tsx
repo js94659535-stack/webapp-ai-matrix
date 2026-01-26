@@ -822,6 +822,7 @@ app.get('/', (c) => {
         <script src="/static/matrix-dedupe-patch.js"></script>
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
+        <script src="/static/result-controls-delegate.js"></script>
     </body>
     </html>
   `)
