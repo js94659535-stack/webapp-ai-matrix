@@ -599,6 +599,7 @@ app.get('/', (c) => {
         </div>
 
         <script src="/static/app.js"></script>
+        <script src="/static/ms-session-patch.js"></script>
     </body>
     </html>
   `)

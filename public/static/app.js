@@ -186,15 +186,22 @@ class STTManager {
 
     // ✅ HTTPS/보안 컨텍스트 방어
     if (!window.isSecureContext) {
-      this._setStatus('⚠️ 마이크(STT)는 HTTPS(보안 연결)에서만 안정적으로 동작합니다.', true);
+      this._setStatus('⚠️ 마이크(STT)는 HTTPS(보안 연결)에서만 동작합니다. (또는 샌드박스/iframe 권한 차단 가능)', true);
       this.initialized = false;
       return false;
     }
 
-    // Web Speech API 초기화
-    if ('webkitSpeechRecognition' in window) {
+    // ✅ Web Speech API 초기화 (표준 + webkit 폴백)
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) {
+      this._setStatus('⚠️ 이 브라우저는 음성 인식을 지원하지 않습니다. Chrome(최신)에서 시도하세요.', true);
+      this.initialized = false;
+      return false;
+    }
+
+    if (true) {
       this.initialized = true;
-      this.recognition = new webkitSpeechRecognition();
+      this.recognition = new SR();
       this.recognition.continuous = true;
       this.recognition.interimResults = true;
       this.recognition.lang = 'ko-KR';
@@ -208,27 +215,20 @@ class STTManager {
         let final = '';
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript;
+          const transcript = event.results[i][0].transcript || '';
           if (event.results[i].isFinal) final += transcript;
           else interim += transcript;
         }
 
-        // Final 결과 처리 (확정된 텍스트)
-        if (final) {
-          // 기존 interim 텍스트 제거 후 final 텍스트 삽입
-          this._removeInterimFromTextarea();
-          this.insertText(final);
-          this._finalTextLength += final.length;
-          this.interimText = '';
-          this._setStatus('🎤 인식 중...');
+        // ✅ interim은 textarea에 넣지 말고 상태로만 표시
+        if (interim) {
+          this._setStatus(`🎤 인식 중: ${interim}`);
         }
 
-        // Interim 결과 표시 (실시간 텍스트를 textarea에 표시)
-        if (interim) {
-          this._removeInterimFromTextarea(); // 이전 interim 제거
-          this.interimText = interim;
-          this._showInterimInTextarea(interim); // 새 interim 표시
-          this._setStatus(`🎤 인식 중: ${interim}`);
+        // ✅ final만 textarea에 삽입 (유실/충돌 방지)
+        if (final) {
+          this.insertText(final);
+          this._setStatus('🎤 인식 중...');
         }
       };
 
@@ -237,12 +237,12 @@ class STTManager {
 
         // ✅ 가장 흔한 실패: 권한/차단/오디오 캡처 불가
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          this._setStatus('🚫 마이크 권한이 차단되었습니다. 브라우저 주소창 왼쪽 🔒에서 마이크 허용 후 새로고침하세요.', true);
+          this._setStatus('🚫 마이크 권한이 차단되었습니다. (1) 주소창 🔒에서 마이크 허용 (2) OS 마이크 허용 (3) 샌드박스/iframe이면 상위 권한 필요', true);
           this.isRecording = false;
           return;
         }
         if (event.error === 'audio-capture') {
-          this._setStatus('⚠️ 마이크 장치를 찾을 수 없습니다. Windows 설정에서 입력 장치 확인 후 다시 시도하세요.', true);
+          this._setStatus('⚠️ 마이크 장치를 찾을 수 없습니다. Windows 입력 장치/브라우저 입력 장치를 확인하세요.', true);
           return;
         }
 
@@ -268,10 +268,6 @@ class STTManager {
       };
 
       return true;
-    } else {
-      this._setStatus('⚠️ 이 브라우저는 음성 인식을 지원하지 않습니다. Chrome을 사용해주세요.', true);
-      this.initialized = false;
-      return false;
     }
   }
 
@@ -312,11 +308,6 @@ class STTManager {
     if (!this.recognition || !this.isRecording) return;
 
     this.isRecording = false;
-    
-    // interim 텍스트 제거
-    this._removeInterimFromTextarea();
-    this.interimText = '';
-    this._finalTextLength = 0;
 
     if (this._restartTimer) {
       clearTimeout(this._restartTimer);
@@ -346,45 +337,6 @@ class STTManager {
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
     this.cursorPosition = newCursorPos;
-  }
-
-  // 실시간 interim 텍스트를 textarea에 표시 (회색 스타일)
-  _showInterimInTextarea(interim) {
-    const currentValue = this.textarea.value;
-    const actualCursorPos = this.textarea.selectionStart;
-
-    const before = currentValue.substring(0, actualCursorPos);
-    const after = currentValue.substring(actualCursorPos);
-
-    // interim 텍스트는 회색으로 구분하기 위해 괄호로 표시
-    this.textarea.value = before + ' [' + interim + '] ' + after;
-
-    // 커서는 interim 텍스트 끝으로 이동
-    const newCursorPos = actualCursorPos + interim.length + 4; // ' [' + text + '] '
-    this.textarea.selectionStart = newCursorPos;
-    this.textarea.selectionEnd = newCursorPos;
-  }
-
-  // textarea에서 interim 텍스트 제거
-  _removeInterimFromTextarea() {
-    if (!this.interimText) return;
-
-    const currentValue = this.textarea.value;
-    const interimPattern = ' [' + this.interimText + '] ';
-    
-    // interim 텍스트가 있으면 제거
-    if (currentValue.includes(interimPattern)) {
-      const newValue = currentValue.replace(interimPattern, '');
-      const cursorDiff = currentValue.length - newValue.length;
-      const oldCursor = this.textarea.selectionStart;
-
-      this.textarea.value = newValue;
-      
-      // 커서 위치 조정
-      const newCursor = Math.max(0, oldCursor - cursorDiff);
-      this.textarea.selectionStart = newCursor;
-      this.textarea.selectionEnd = newCursor;
-    }
   }
 }
 
@@ -1519,26 +1471,89 @@ const views = {
   home: {
     title: 'Home',
     render: () => `
-      <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto">
-        <h1 class="text-4xl font-bold text-center text-gray-800 mb-6">
-          <i class="fas fa-microphone text-blue-500"></i> 음성 입력 학습 앱
-        </h1>
-        <p class="text-gray-600 text-center mb-8">
-          음성과 텍스트를 혼합하여 입력하고, AI가 학습 자료를 분석하여 퀴즈를 생성합니다.
-        </p>
-        <button id="btn-start" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 px-6 rounded-lg text-xl mb-6">
-          새로운 학습 시작 <i class="fas fa-arrow-right ml-2"></i>
-        </button>
-        
-        <!-- 최근 학습 3개 (티켓 5) -->
+      <div class="min-h-[70vh] max-w-6xl mx-auto">
+        <!-- Hero Section -->
+        <div class="rounded-3xl border border-slate-200 bg-gradient-to-br from-white to-slate-50 p-8 shadow-sm">
+          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+            <div class="min-w-0">
+              <div class="inline-flex items-center gap-2 rounded-full bg-slate-900 text-white px-3 py-1 text-xs font-semibold">
+                <i class="fas fa-bolt"></i> Voice → Study Engine
+              </div>
+              <h1 class="mt-4 text-4xl font-extrabold tracking-tight text-slate-900">
+                음성·텍스트를 <span class="text-blue-600">시험과 기억</span>으로 바꾸는 학습 엔진
+              </h1>
+              <p class="mt-3 text-slate-600 text-base leading-7">
+                녹음·타이핑·붙여넣기를 섞어 입력하면, AI가 요약(3단계)·구조화·마인드맵·퀴즈까지 한 번에 생성합니다.
+              </p>
+
+              <div class="mt-6 flex flex-col sm:flex-row gap-3">
+                <button id="btn-start"
+                  class="rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold px-6 py-4 text-lg shadow-sm transition">
+                  새 학습 시작 <i class="fas fa-arrow-right ml-2"></i>
+                </button>
+                <button id="btn-how"
+                  class="rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-900 font-bold px-6 py-4 text-lg transition">
+                  사용법 보기 <i class="fas fa-circle-info ml-2"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="w-full md:w-[340px] rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <div class="text-sm font-bold text-slate-900 mb-3">핵심 기능</div>
+              <ul class="space-y-2 text-sm text-slate-600">
+                <li class="flex items-start gap-2">
+                  <i class="fas fa-check-circle text-emerald-500 mt-0.5"></i>
+                  <span>음성 + 타이핑 혼합 입력(유실 방지)</span>
+                </li>
+                <li class="flex items-start gap-2">
+                  <i class="fas fa-check-circle text-emerald-500 mt-0.5"></i>
+                  <span>요약 3단계(간단/표준/상세)</span>
+                </li>
+                <li class="flex items-start gap-2">
+                  <i class="fas fa-check-circle text-emerald-500 mt-0.5"></i>
+                  <span>구조화(용어:정의) + SVG 마인드맵</span>
+                </li>
+                <li class="flex items-start gap-2">
+                  <i class="fas fa-check-circle text-emerald-500 mt-0.5"></i>
+                  <span>자동 퀴즈 생성 + 점수 저장</span>
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <!-- Feature Cards -->
+          <div class="mt-8 grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div class="rounded-2xl border border-slate-200 bg-white p-5 hover:shadow-md transition">
+              <div class="text-sm font-bold text-slate-900">
+                <i class="fas fa-microphone text-red-500 mr-2"></i>입력
+              </div>
+              <div class="mt-2 text-sm text-slate-600">녹음/타이핑/붙여넣기 혼합</div>
+            </div>
+            <div class="rounded-2xl border border-slate-200 bg-white p-5 hover:shadow-md transition">
+              <div class="text-sm font-bold text-slate-900">
+                <i class="fas fa-brain text-blue-500 mr-2"></i>분석
+              </div>
+              <div class="mt-2 text-sm text-slate-600">요약·구조화·마인드맵 생성</div>
+            </div>
+            <div class="rounded-2xl border border-slate-200 bg-white p-5 hover:shadow-md transition">
+              <div class="text-sm font-bold text-slate-900">
+                <i class="fas fa-question-circle text-purple-500 mr-2"></i>평가
+              </div>
+              <div class="mt-2 text-sm text-slate-600">퀴즈+점수 저장으로 복습</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Recent Sessions -->
         <div id="recent-sessions-container" class="mt-8">
-          <h2 class="text-2xl font-bold text-gray-800 mb-4">
-            <i class="fas fa-history text-green-500"></i> 최근 학습
-          </h2>
+          <div class="flex items-center justify-between mb-3">
+            <h2 class="text-xl font-extrabold text-slate-900">
+              <i class="fas fa-history text-emerald-600 mr-2"></i>최근 학습
+            </h2>
+          </div>
           <div id="recent-sessions-list" class="space-y-3">
-            <div class="text-center py-8 text-gray-500">
-              <i class="fas fa-spinner fa-spin text-3xl mb-2"></i>
-              <p>학습 기록을 불러오는 중...</p>
+            <div class="rounded-2xl border border-slate-200 bg-white p-6 text-slate-500">
+              <i class="fas fa-spinner fa-spin mr-2"></i> 불러오는 중...
             </div>
           </div>
         </div>
@@ -1548,6 +1563,14 @@ const views = {
       document.getElementById('btn-start').addEventListener('click', () => {
         navManager.navTo('input');
       });
+
+      // 사용법 보기 버튼
+      const btnHow = document.getElementById('btn-how');
+      if (btnHow) {
+        btnHow.addEventListener('click', () => {
+          alert('사용법:\n\n1. "새 학습 시작" → 입력 화면\n2. 타이핑 또는 🎤 녹음 버튼 클릭\n3. AI 분석 시작 → 요약/구조/마인드맵\n4. 퀴즈 생성 → 점수 확인\n5. 홈에서 최근 학습 3개 확인');
+        });
+      }
       
       // [PATCH 4] 최근 학습 정확히 3개만 불러오기
       try {
@@ -1564,41 +1587,52 @@ const views = {
         
         if (sessions.length === 0) {
           listContainer.innerHTML = `
-            <div class="text-center py-8 text-gray-500">
-              <i class="fas fa-inbox text-4xl mb-2"></i>
-              <p>아직 저장된 학습 기록이 없습니다.</p>
+            <div class="rounded-2xl border border-slate-200 bg-white p-8 text-center">
+              <i class="fas fa-inbox text-slate-300 text-5xl mb-3"></i>
+              <p class="text-slate-600">아직 저장된 학습 기록이 없습니다.</p>
+              <p class="text-sm text-slate-400 mt-2">첫 학습을 시작해보세요!</p>
             </div>
           `;
         } else {
           listContainer.innerHTML = sessions.map((session, idx) => {
             const date = new Date(session.createdAt);
             const dateStr = date.toLocaleString('ko-KR', {
-              year: 'numeric',
               month: '2-digit',
               day: '2-digit',
               hour: '2-digit',
               minute: '2-digit'
             });
             
-            const preview = session.inputText.substring(0, 80) + (session.inputText.length > 80 ? '...' : '');
+            const preview = session.inputText.substring(0, 100) + (session.inputText.length > 100 ? '...' : '');
             const hasQuiz = session.quizResult && typeof session.quizResult.score === 'number';
             const score = hasQuiz ? session.quizResult.score : null;
             
+            const scoreBadge = hasQuiz
+              ? score >= 80
+                ? 'bg-emerald-100 text-emerald-700 border-emerald-200'
+                : score >= 60
+                ? 'bg-amber-100 text-amber-700 border-amber-200'
+                : 'bg-red-100 text-red-700 border-red-200'
+              : 'bg-slate-100 text-slate-600 border-slate-200';
+
             return `
-              <div class="session-item p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition" data-session-id="${escapeHTML(session.sessionId)}">
-                <div class="flex justify-between items-start mb-2">
-                  <span class="text-sm font-semibold text-gray-700">${escapeHTML(dateStr)}</span>
+              <div class="session-item rounded-2xl border-2 border-slate-200 bg-white p-5 hover:border-blue-400 hover:shadow-md cursor-pointer transition" data-session-id="${escapeHTML(session.sessionId)}">
+                <div class="flex items-start justify-between gap-3 mb-3">
+                  <div class="flex items-center gap-2 text-sm font-semibold text-slate-700">
+                    <i class="fas fa-clock text-slate-400"></i>
+                    ${escapeHTML(dateStr)}
+                  </div>
                   ${hasQuiz ? `
-                    <span class="px-3 py-1 text-xs font-bold rounded ${score >= 80 ? 'bg-green-100 text-green-700' : score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}">
-                      점수: ${score}%
+                    <span class="px-3 py-1 text-xs font-bold rounded-lg border ${scoreBadge}">
+                      점수 ${score}%
                     </span>
                   ` : `
-                    <span class="px-3 py-1 text-xs font-bold rounded bg-gray-100 text-gray-600">
+                    <span class="px-3 py-1 text-xs font-bold rounded-lg border ${scoreBadge}">
                       수동 저장
                     </span>
                   `}
                 </div>
-                <p class="text-gray-600 text-sm">${escapeHTML(preview)}</p>
+                <p class="text-sm text-slate-600 leading-6">${escapeHTML(preview)}</p>
               </div>
             `;
           }).join('');
@@ -1627,9 +1661,10 @@ const views = {
       } catch (error) {
         const listContainer = document.getElementById('recent-sessions-list');
         listContainer.innerHTML = `
-          <div class="text-center py-8 text-red-500">
-            <i class="fas fa-exclamation-triangle text-4xl mb-2"></i>
-            <p>학습 기록을 불러오는 데 실패했습니다.</p>
+          <div class="rounded-2xl border border-red-200 bg-red-50 p-8 text-center">
+            <i class="fas fa-exclamation-triangle text-red-400 text-5xl mb-3"></i>
+            <p class="text-red-700 font-semibold">학습 기록을 불러오는 데 실패했습니다.</p>
+            <p class="text-sm text-red-600 mt-2">잠시 후 다시 시도해주세요.</p>
           </div>
         `;
         console.error('Failed to load sessions:', error);
@@ -1691,9 +1726,9 @@ const views = {
       const supported = sttManager.init(textarea);
 
       if (!supported) {
-        statusDiv.textContent = '⚠️ 이 브라우저는 음성 인식을 지원하지 않습니다. Chrome을 사용해주세요.';
-        statusDiv.className = 'text-sm text-red-500 mt-2 min-h-6';
+        // ✅ sttManager가 이미 상태 메시지를 출력하므로, 여기서 덮어쓰지 말 것
         btnRecord.disabled = true;
+        btnRecord.classList.add('opacity-50', 'cursor-not-allowed');
       }
 
       btnRecord.addEventListener('click', () => {
