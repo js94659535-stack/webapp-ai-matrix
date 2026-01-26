@@ -161,9 +161,10 @@ class STTManager {
     this.textarea = null;
     this.initialized = false;
 
-    // ✅ STT 시작 시점 스냅샷 (불변조건 ①: 커서/덮어쓰기 유실 방지)
-    this._baseText = '';           // 녹음 시작 시점의 전체 텍스트
-    this._cursorPosition = 0;      // 녹음 시작 시점의 커서 위치
+    // ✅ 앵커 방식 유실 방지 (Anchor-based text insertion)
+    this._anchorStart = '\u2063\u2063\u2063'; // Invisible separator (INVISIBLE SEPARATOR)
+    this._anchorEnd = '\u2064\u2064\u2064';   // Invisible separator (INVISIBLE SEPARATOR)
+    this._anchorsInserted = false;
     
     // ✅ 누적 버퍼 (final은 누적, interim은 현재값으로 덮어쓰기)
     this._finalText = '';          // 확정된 텍스트 (누적)
@@ -245,19 +246,9 @@ class STTManager {
         }
         this._interimText = interimChunk; // 덮어쓰기 (누적 아님)
 
-        // ✅ 불변조건 ①: 커서 기준 before/after 유지 (덮어쓰기/유실 방지)
-        const base = this._baseText;
-        const pos = this._cursorPosition;
-        const before = base.slice(0, pos);
-        const after = base.slice(pos);
-
-        // ✅ 요구사항: 실시간 화면 표시 (final + interim 모두 표시)
-        this.textarea.value = before + (this._finalText + this._interimText) + after;
-
-        // ✅ 커서 위치 유지 (final + interim 끝)
-        const newCursorPos = pos + this._finalText.length + this._interimText.length;
-        this.textarea.selectionStart = newCursorPos;
-        this.textarea.selectionEnd = newCursorPos;
+        // ✅ 앵커 기반 삽입: spoken 텍스트를 앵커 구간에만 교체
+        const spoken = this._finalText + this._interimText;
+        this._updateSpokenTextInAnchors(spoken);
 
         // 상태 표시
         if (this._interimText) {
@@ -319,19 +310,6 @@ class STTManager {
         }
       };
 
-      // ✅ 녹음 중 사용자의 타이핑/붙여넣기에도 유실 방지
-      textarea.addEventListener('input', () => {
-        if (!this.isRecording) return;
-
-        // interim이 길게 잡히는 동안은 갱신하지 않음 (안정성)
-        if (this._interimText) return;
-
-        this._baseText = textarea.value || '';
-        this._cursorPosition = (typeof textarea.selectionStart === 'number')
-          ? textarea.selectionStart
-          : this._baseText.length;
-      });
-
       return true;
     }
   }
@@ -392,11 +370,8 @@ class STTManager {
       return; // 권한 거부 시 중단
     }
 
-    // ✅ (1) start()에서 스냅샷 + 커서 + after 보존
-    this._baseText = this.textarea.value || '';
-    this._cursorPosition = (typeof this.textarea.selectionStart === 'number')
-      ? this.textarea.selectionStart
-      : this._baseText.length;
+    // ✅ 앵커 삽입: 녹음 시작 시 커서 위치에 앵커 삽입
+    this._insertAnchors();
 
     this._finalText = '';
     this._interimText = '';
@@ -427,18 +402,14 @@ class STTManager {
       console.error('[STT] Failed to stop:', e);
     }
 
-    // ✅ (3) stop 시점에 interim까지 포함한 현재 내용을 base로 확정
-    // (다음 녹음/타이핑 기준점 갱신, 안정화)
-    this._baseText = this.textarea.value || '';
-    this._cursorPosition = (typeof this.textarea.selectionStart === 'number')
-      ? this.textarea.selectionStart
-      : this._baseText.length;
+    // ✅ 앵커 제거: 녹음 종료 시 앵커를 제거하고 텍스트만 남김
+    this._removeAnchors();
 
     this._finalText = '';
     this._interimText = '';
 
     this._setStatus('🎤 녹음이 종료되었습니다.');
-    console.log('[STT] Stopped, baseText updated to current textarea value');
+    console.log('[STT] Stopped, anchors removed');
   }
 
   insertText(text) {
@@ -454,10 +425,86 @@ class STTManager {
     const newCursorPos = actualCursorPos + text.length;
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
+  }
 
-    // ✅ STT 기준 커서도 동기화
-    this._cursorPosition = newCursorPos;
-    this._baseText = this.textarea.value || '';
+  // ✅ 앵커 삽입: 녹음 시작 시 커서 위치에 앵커 삽입
+  _insertAnchors() {
+    if (this._anchorsInserted) return;
+
+    const cursorPos = this.textarea.selectionStart || this.textarea.value.length;
+    const before = this.textarea.value.substring(0, cursorPos);
+    const after = this.textarea.value.substring(cursorPos);
+
+    this.textarea.value = before + this._anchorStart + this._anchorEnd + after;
+    
+    // 커서를 앵커 사이로 이동
+    const newCursorPos = before.length + this._anchorStart.length;
+    this.textarea.selectionStart = newCursorPos;
+    this.textarea.selectionEnd = newCursorPos;
+
+    this._anchorsInserted = true;
+    console.log('[STT] Anchors inserted at position:', cursorPos);
+  }
+
+  // ✅ 앵커 제거: 녹음 종료 시 앵커만 제거하고 텍스트 유지
+  _removeAnchors() {
+    if (!this._anchorsInserted) return;
+
+    const text = this.textarea.value;
+    const startIdx = text.indexOf(this._anchorStart);
+    const endIdx = text.indexOf(this._anchorEnd);
+
+    if (startIdx === -1 || endIdx === -1) {
+      console.warn('[STT] Anchors not found during removal');
+      this._anchorsInserted = false;
+      return;
+    }
+
+    // 앵커 사이의 텍스트 추출
+    const spokenText = text.substring(startIdx + this._anchorStart.length, endIdx);
+    
+    // 앵커 제거하고 텍스트만 남김
+    this.textarea.value = text.substring(0, startIdx) + spokenText + text.substring(endIdx + this._anchorEnd.length);
+    
+    // 커서를 spoken 텍스트 끝으로 이동
+    const newCursorPos = startIdx + spokenText.length;
+    this.textarea.selectionStart = newCursorPos;
+    this.textarea.selectionEnd = newCursorPos;
+
+    this._anchorsInserted = false;
+    console.log('[STT] Anchors removed, spoken text preserved:', spokenText);
+  }
+
+  // ✅ 앵커 구간 업데이트: spoken 텍스트를 앵커 사이에만 교체
+  _updateSpokenTextInAnchors(spokenText) {
+    if (!this._anchorsInserted) {
+      // 앵커가 없으면 텍스트 끝에 추가
+      this.textarea.value += spokenText;
+      const newCursorPos = this.textarea.value.length;
+      this.textarea.selectionStart = newCursorPos;
+      this.textarea.selectionEnd = newCursorPos;
+      return;
+    }
+
+    const text = this.textarea.value;
+    const startIdx = text.indexOf(this._anchorStart);
+    const endIdx = text.indexOf(this._anchorEnd);
+
+    if (startIdx === -1 || endIdx === -1) {
+      console.warn('[STT] Anchors not found during update');
+      return;
+    }
+
+    // 앵커 사이의 텍스트만 교체
+    const before = text.substring(0, startIdx + this._anchorStart.length);
+    const after = text.substring(endIdx);
+
+    this.textarea.value = before + spokenText + after;
+    
+    // 커서를 spoken 텍스트 끝으로 이동 (앵커 사이)
+    const newCursorPos = startIdx + this._anchorStart.length + spokenText.length;
+    this.textarea.selectionStart = newCursorPos;
+    this.textarea.selectionEnd = newCursorPos;
   }
 }
 
