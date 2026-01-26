@@ -1107,6 +1107,7 @@ app.get('/', (c) => {
         <!-- ✅ ENGINE SYSTEM: 통합 엔진 API (EngineRouter가 의존) -->
         <script src="/static/engine-api-client.js"></script>
         <script src="/static/engine-router.js"></script>
+        <script src="/static/summary-pipeline.js"></script>
         
         <!-- ✅ RESULT UI SYSTEM: result-content가 의존 -->
         <script src="/static/result-ui.js"></script>

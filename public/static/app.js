@@ -2154,8 +2154,19 @@ const views = {
         
         statusText.textContent = 'Gemini AI가 분석 중입니다... (최대 25초)';
         
-        // POST /api/matrix 호출
-        const matrixData = await callMatrixAPI(sourceText);
+        // ✅ (신규) 요약 파이프라인 단일 호출
+        if (!window.SummaryPipeline?.runSummaryOnce) {
+          throw new Error('SUMMARY_PIPELINE_MISSING');
+        }
+
+        const cached = await window.SummaryPipeline.runSummaryOnce();
+        
+        if (!cached.ok) {
+          throw new Error(cached.error?.message || 'Summary pipeline failed');
+        }
+        
+        // cached.data를 ResultUI가 사용할 수 있도록 기존 흐름에 맞춰 세팅
+        const matrixData = cached.data;
         
         if (!matrixData) {
           throw new Error('MATRIX_NULL');
@@ -2175,6 +2186,7 @@ const views = {
         
         // 전역 상태에 저장
         appState.matrixData = matrixData;
+        appState.lastMatrix = matrixData;  // 파이프라인 호환
         
         // ✅ PATCH: processing 락 OFF + 타이머 해제
         window.__MS_ANALYZE_GUARD.processing = false;
