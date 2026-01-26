@@ -814,15 +814,14 @@ app.get('/', (c) => {
             <!-- Views will be rendered here -->
         </div>
 
-        <!-- ⚠️ PATCH 스크립트 임시 비활성화 (초기화 문제 디버깅용) -->
-        <!--
+        <!-- ✅ SAFE BOOTSTRAP: 가장 먼저 로드 (init 실패 시에도 버튼 동작 보장) -->
+        <script src="/static/safe-bootstrap.js"></script>
+        
+        <!-- ✅ BOOTSTRAP SAFE ORDER: app.js 먼저, PATCH는 나중에 -->
+        <script src="/static/app.js"></script>
         <script src="/static/matrix-dedupe-patch.js"></script>
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
-        -->
-        
-        <!-- ✅ app.js만 로드 (순수 상태 테스트) -->
-        <script src="/static/app.js"></script>
     </body>
     </html>
   `)
