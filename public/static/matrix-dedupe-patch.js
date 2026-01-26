@@ -106,7 +106,7 @@
 
     const run = async (retryOnce) => {
       // ✅ 호출 스택 추적: "누가 중복 호출하는지" 콘솔에서 바로 확인
-      console.groupCollapsed('%c[MATRIX-DEDUPE] POST /api/matrix call', 'color:orange;font-weight:bold;font-size:14px;');
+      console.groupCollapsed('%c[MATRIX-DEDUPE] POST /api/engine (summary) call', 'color:orange;font-weight:bold;font-size:14px;');
       console.log('Time:', new Date().toISOString());
       console.log('UserId:', userId);
       console.log('Text length:', text.length);
@@ -114,42 +114,36 @@
       console.trace('Call stack:');
       console.groupEnd();
 
-      const res = await fetch('/api/matrix', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: GUARD.abort.signal,
-        body: JSON.stringify({ text, userId })
-      });
+      // ✅ 통합 엔진 API 호출 (summary 엔진)
+      const engineResponse = await window.callEngineAPI('summary', text, { userId });
 
-      if (res.status === 429) {
-        // ✅ 서버가 내려준 Retry-After 우선
-        const ra = Number(res.headers.get('Retry-After') || '0') || 60;
-        const msg = `요청 제한. ${ra}s 후 재시도…`;
-        log('429 Rate Limit:', ra, 'seconds');
-        setUI(true, msg);
-        await sleep(ra * 1000);
+      if (!engineResponse.ok) {
+        const error = engineResponse.error || {};
+        
+        // ✅ 429 Rate Limit 처리
+        if (error.code === 'RATE_LIMIT' || error.code === 'GEMINI_RATE_LIMIT') {
+          const ra = 60; // 기본 60초
+          const msg = `요청 제한. ${ra}s 후 재시도…`;
+          log('429 Rate Limit:', ra, 'seconds');
+          setUI(true, msg);
+          await sleep(ra * 1000);
 
-        if (!retryOnce) {
-          log('Retrying after cooldown...');
-          return run(true); // 딱 1번만 재시도
+          if (!retryOnce) {
+            log('Retrying after cooldown...');
+            return run(true); // 딱 1번만 재시도
+          }
+          throw new Error('RATE_LIMIT(429) - Max retries exceeded');
         }
-        throw new Error('RATE_LIMIT(429) - Max retries exceeded');
+
+        throw new Error(error.message || 'AI 분석 실패');
       }
 
-      if (!res.ok) {
-        const t = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status}: ${t.slice(0, 200)}`);
-      }
-
-      return res.json();
+      return engineResponse;
     };
 
     GUARD.inflightPromise = (async () => {
       try {
         const out = await run(false);
-        if (!out?.ok) {
-          throw new Error(out?.error?.message || 'AI 분석 실패');
-        }
         
         // ✅ 결과를 appState에 저장 (기존 로직과 동일)
         if (window.appState) {

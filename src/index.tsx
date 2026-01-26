@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { serveStatic } from 'hono/cloudflare-workers'
+import type { EngineKind, EngineRequest, EngineResponse, SummaryEngineData } from './types'
 
 // TypeScript types for Cloudflare bindings
 type Bindings = {
@@ -291,6 +292,126 @@ app.post('/api/ai/analyze', async (c) => {
       ok: false,
       error: {
         code: 'INTERNAL_SERVER_ERROR',
+        message: error instanceof Error ? error.message : '알 수 없는 오류'
+      }
+    }, 500)
+  }
+})
+
+// ============================================
+// API Route: POST /api/engine (통합 엔진 시스템)
+// ============================================
+app.post('/api/engine', async (c) => {
+  try {
+    const body: Partial<EngineRequest> = await c.req.json()
+    const { kind, text, mode, viewType, options } = body
+
+    // 1) 입력 검증
+    if (!kind || !['summary', 'concept', 'exam'].includes(kind)) {
+      return c.json<EngineResponse>({
+        ok: false,
+        error: {
+          code: 'INVALID_ENGINE_KIND',
+          message: 'kind는 "summary", "concept", "exam" 중 하나여야 합니다'
+        }
+      }, 400)
+    }
+
+    if (!text || typeof text !== 'string') {
+      return c.json<EngineResponse>({
+        ok: false,
+        error: {
+          code: 'INVALID_REQUEST',
+          message: 'text 필드가 필요합니다 (string)'
+        }
+      }, 400)
+    }
+
+    // 2) 엔진별 분기
+    const startTime = Date.now()
+    const requestId = `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+
+    if (kind === 'summary') {
+      // ✅ summary 엔진: 기존 /api/matrix 로직 재사용
+      const userId = options?.userId || c.req.header('cf-connecting-ip') || 'anonymous'
+      const req = new Request(new URL('/api/matrix', c.req.url).toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, userId })
+      })
+      const matrixRes = await app.fetch(req, c.env, c.executionCtx)
+      const matrixData = await matrixRes.json() as any
+
+      if (!matrixData.ok) {
+        return c.json<EngineResponse>({
+          ok: false,
+          error: matrixData.error,
+          meta: {
+            requestId,
+            elapsedMs: Date.now() - startTime,
+            promptVersion: 'summary-engine-final-v1'
+          }
+        }, matrixRes.status)
+      }
+
+      return c.json<EngineResponse>({
+        ok: true,
+        data: matrixData.data,
+        meta: {
+          requestId,
+          elapsedMs: Date.now() - startTime,
+          promptVersion: 'summary-engine-final-v1',
+          cached: matrixData.cached,
+          mock: matrixData.mock
+        }
+      })
+    }
+
+    if (kind === 'concept') {
+      // ✅ concept 엔진: 개념 추출 (추후 구현)
+      return c.json<EngineResponse>({
+        ok: false,
+        error: {
+          code: 'NOT_IMPLEMENTED',
+          message: 'concept 엔진은 아직 구현되지 않았습니다'
+        },
+        meta: {
+          requestId,
+          elapsedMs: Date.now() - startTime
+        }
+      }, 501)
+    }
+
+    if (kind === 'exam') {
+      // ✅ exam 엔진: 시험 문제 생성 (추후 구현)
+      return c.json<EngineResponse>({
+        ok: false,
+        error: {
+          code: 'NOT_IMPLEMENTED',
+          message: 'exam 엔진은 아직 구현되지 않았습니다'
+        },
+        meta: {
+          requestId,
+          elapsedMs: Date.now() - startTime
+        }
+      }, 501)
+    }
+
+    // Fallback (도달 불가)
+    return c.json<EngineResponse>({
+      ok: false,
+      error: {
+        code: 'UNKNOWN_ENGINE',
+        message: '알 수 없는 엔진 타입입니다'
+      }
+    }, 500)
+
+  } catch (error) {
+    console.error('Engine API Error:', error)
+    return c.json<EngineResponse>({
+      ok: false,
+      error: {
+        code: 'INTERNAL_ERROR',
         message: error instanceof Error ? error.message : '알 수 없는 오류'
       }
     }, 500)
@@ -981,6 +1102,7 @@ app.get('/', (c) => {
         
         <!-- ✅ BOOTSTRAP SAFE ORDER: app.js 먼저, PATCH는 나중에 -->
         <script src="/static/app.js"></script>
+        <script src="/static/engine-api-client.js"></script>
         <script src="/static/matrix-dedupe-patch.js"></script>
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
