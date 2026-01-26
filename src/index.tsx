@@ -74,11 +74,73 @@ function safeString(v: unknown) {
 }
 
 // ============================================
+// Rate Limit + Cache Utilities
+// ============================================
+async function sha256Hex(input: string) {
+  const data = new TextEncoder().encode(input)
+  const hash = await crypto.subtle.digest('SHA-256', data)
+  return [...new Uint8Array(hash)].map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function nowMs() { return Date.now() }
+
+async function checkAndConsumeRateLimit(db: D1Database, userId: string, limitPerMin: number) {
+  const t = nowMs()
+  const oneMin = 60_000
+
+  const row = await db.prepare(
+    `SELECT user_id, window_start, count FROM ai_rate_limit WHERE user_id = ?`
+  ).bind(userId).first<any>()
+
+  if (!row) {
+    await db.prepare(
+      `INSERT INTO ai_rate_limit(user_id, window_start, count) VALUES(?, ?, ?)`
+    ).bind(userId, t, 1).run()
+    return { ok: true, retryAfterSec: 0 }
+  }
+
+  const windowStart = Number(row.window_start)
+  const count = Number(row.count)
+  const inWindow = (t - windowStart) < oneMin
+
+  if (!inWindow) {
+    await db.prepare(
+      `UPDATE ai_rate_limit SET window_start = ?, count = ? WHERE user_id = ?`
+    ).bind(t, 1, userId).run()
+    return { ok: true, retryAfterSec: 0 }
+  }
+
+  if (count >= limitPerMin) {
+    const retryAfterSec = Math.ceil((oneMin - (t - windowStart)) / 1000)
+    return { ok: false, retryAfterSec }
+  }
+
+  await db.prepare(
+    `UPDATE ai_rate_limit SET count = count + 1 WHERE user_id = ?`
+  ).bind(userId).run()
+  return { ok: true, retryAfterSec: 0 }
+}
+
+async function getCache(db: D1Database, cacheKey: string) {
+  const row = await db.prepare(`SELECT response_json FROM ai_cache WHERE cache_key = ?`)
+    .bind(cacheKey).first<any>()
+  if (!row) return null
+  try { return JSON.parse(row.response_json) } catch { return null }
+}
+
+async function setCache(db: D1Database, cacheKey: string, userId: string, payload: any) {
+  await db.prepare(
+    `INSERT OR REPLACE INTO ai_cache(cache_key, user_id, created_at, response_json)
+     VALUES(?, ?, ?, ?)`
+  ).bind(cacheKey, userId, nowMs(), JSON.stringify(payload)).run()
+}
+
+// ============================================
 // API Route 1: POST /api/matrix
 // ============================================
 app.post('/api/matrix', async (c) => {
   try {
-    const { text } = await c.req.json()
+    const { text, userId } = await c.req.json()
 
     if (!text || typeof text !== 'string') {
       return c.json({
@@ -88,6 +150,38 @@ app.post('/api/matrix', async (c) => {
           message: 'text 필드가 필요합니다 (string)'
         }
       }, 400)
+    }
+
+    // userId fallback: IP 주소 기반
+    const effectiveUserId = userId || c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'anonymous'
+
+    const db = c.env.DB
+    const LIMIT_PER_MIN = 4 // Free tier 보호: 분당 4회로 제한
+
+    // 1) Rate Limit 체크
+    const rl = await checkAndConsumeRateLimit(db, effectiveUserId, LIMIT_PER_MIN)
+    if (!rl.ok) {
+      c.header('Retry-After', String(rl.retryAfterSec))
+      return c.json({
+        ok: false,
+        error: {
+          code: 'RATE_LIMIT',
+          message: `분당 요청 한도 초과 (${LIMIT_PER_MIN}회). ${rl.retryAfterSec}초 후 재시도하세요.`,
+          retryAfterSec: rl.retryAfterSec
+        }
+      }, 429)
+    }
+
+    // 2) 캐시 체크 (동일 텍스트 재사용)
+    const cacheKey = await sha256Hex(`gemini-2.0-flash|matrix|${text}`)
+    const cached = await getCache(db, cacheKey)
+    if (cached) {
+      console.log('[CACHE HIT] Returning cached response for', cacheKey.slice(0, 16))
+      return c.json({
+        ok: true,
+        cached: true,
+        data: cached
+      })
     }
 
     const apiKey = c.env.GEMINI_API_KEY
@@ -167,6 +261,21 @@ JSON 스키마:
     if (!response.ok) {
       const errorText = await response.text()
       console.error('Gemini API Error:', errorText)
+      
+      // ✅ Gemini 429 처리: Retry-After 헤더 추가
+      if (response.status === 429) {
+        const retryAfterSec = 60 // Gemini Free tier 기본 대기 시간
+        c.header('Retry-After', String(retryAfterSec))
+        return c.json({
+          ok: false,
+          error: {
+            code: 'GEMINI_RATE_LIMIT',
+            message: 'Gemini API 요청 한도 초과. 1분 후 재시도하세요.',
+            retryAfterSec
+          }
+        }, 429)
+      }
+      
       return c.json({
         ok: false,
         error: {
@@ -229,8 +338,13 @@ JSON 스키마:
     parsedData.summary.detailed = enforceMax(sDetailed, targets.r60.max)
     parsedData.summary.technical = enforceMax(sTechnical, targets.r70.max)
 
+    // ✅ 캐시에 저장
+    await setCache(db, cacheKey, effectiveUserId, parsedData)
+    console.log('[CACHE SET] Saved response for', cacheKey.slice(0, 16))
+
     return c.json({
       ok: true,
+      cached: false,
       data: parsedData
     })
 

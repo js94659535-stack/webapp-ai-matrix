@@ -543,26 +543,56 @@ const sttManager = new STTManager();
 // ============================================
 // API Helper Functions
 // ============================================
+// API Call Functions
+// ============================================
+// ✅ [PATCH] Rate Limit 멈춤 해결: 중복 요청 차단 + 429 자동 대기
+let matrixApiAbortController = null;
+
 async function callMatrixAPI(text, retryCount = 0) {
+  // userId fallback: localStorage 또는 랜덤 생성
+  let userId = localStorage.getItem('userId');
+  if (!userId) {
+    userId = `user-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+    localStorage.setItem('userId', userId);
+  }
+
   try {
+    // 이전 요청 취소 (중복 방지)
+    if (matrixApiAbortController) {
+      matrixApiAbortController.abort();
+    }
+    matrixApiAbortController = new AbortController();
+
     const response = await fetch('/api/matrix', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ text })
+      body: JSON.stringify({ text, userId }),
+      signal: matrixApiAbortController.signal
     });
 
     // ✅ ONE-CHUNK PATCH: HTTP 상태 코드별 상세 에러 로깅
     if (!response.ok) {
       const statusCode = response.status;
       let errorDetail = '';
+      let retryAfterSec = 60; // 기본값
       
       try {
         const result = await response.json();
         errorDetail = result.error?.message || result.message || 'Unknown error';
+        // 서버가 제공한 retryAfterSec 우선 사용
+        if (result.error?.retryAfterSec) {
+          retryAfterSec = result.error.retryAfterSec;
+        }
       } catch (e) {
         errorDetail = response.statusText || 'No error message';
+      }
+      
+      // Retry-After 헤더 확인
+      const retryAfterHeader = response.headers.get('Retry-After');
+      if (retryAfterHeader) {
+        retryAfterSec = Number(retryAfterHeader);
       }
       
       // 상세한 에러 로깅 (404/401/500/CORS)
@@ -570,12 +600,12 @@ async function callMatrixAPI(text, retryCount = 0) {
       console.error(`[API ERROR] Request: POST /api/matrix`);
       console.error(`[API ERROR] Text length: ${text.length} chars`);
       
-      // 429 Rate Limit 처리
-      if (statusCode === 429 && retryCount < 3) {
-        const waitTime = Math.pow(2, retryCount) * 1000;
-        console.warn(`[API] Rate limit hit (429). Retrying in ${waitTime/1000}s... (${retryCount + 1}/3)`);
-        await new Promise(resolve => setTimeout(resolve, waitTime));
-        return callMatrixAPI(text, retryCount + 1);
+      // ✅ 429 Rate Limit 처리: retryAfterSec 정보를 에러에 포함
+      if (statusCode === 429) {
+        const error = new Error(`요청 한도 초과 (429)\n${retryAfterSec}초 후 재시도하세요.`);
+        error.retryAfterSec = retryAfterSec;
+        error.statusCode = 429;
+        throw error;
       }
       
       // 에러 메시지 구성
@@ -592,9 +622,6 @@ async function callMatrixAPI(text, retryCount = 0) {
           break;
         case 404:
           userMessage = `API 엔드포인트를 찾을 수 없습니다 (404)\nURL: /api/matrix`;
-          break;
-        case 429:
-          userMessage = `요청 한도 초과 (429)\n1분 후 재시도해주세요.`;
           break;
         case 500:
         case 502:
@@ -616,12 +643,25 @@ async function callMatrixAPI(text, retryCount = 0) {
 
     return result.data;
   } catch (error) {
+    // Abort 에러는 조용히 처리
+    if (error.name === 'AbortError') {
+      console.log('[API] Request aborted');
+      throw new Error('ABORTED');
+    }
+    
     // CORS 에러 감지
     if (error.message.includes('Failed to fetch') || error.name === 'TypeError') {
       console.error('[API ERROR] Network error (possibly CORS):');
       console.error('[API ERROR] - Check if server is running');
       console.error('[API ERROR] - Check CORS headers');
       console.error('[API ERROR] - Check browser console Network tab');
+      throw new Error('네트워크 오류\nCORS 정책 또는 서버 연결 문제일 수 있습니다.\n브라우저 개발자 도구 > Network 탭을 확인하세요.');
+    }
+    
+    console.error('[Matrix API Error]:', error);
+    throw error;
+  }
+}
       throw new Error('네트워크 오류\nCORS 정책 또는 서버 연결 문제일 수 있습니다.\n브라우저 개발자 도구 > Network 탭을 확인하세요.');
     }
     
@@ -2050,7 +2090,7 @@ const views = {
     render: () => `
       <div class="bg-white rounded-lg shadow-lg p-8 max-w-2xl mx-auto text-center">
         <div class="mb-8">
-          <i class="fas fa-spinner fa-spin text-6xl text-blue-500"></i>
+          <i id="processing-icon" class="fas fa-spinner fa-spin text-6xl text-blue-500"></i>
         </div>
         <h2 class="text-3xl font-bold text-gray-800 mb-4">AI 분석 중...</h2>
         <p class="text-gray-600 mb-8" id="processing-status">입력된 텍스트를 분석하고 있습니다.</p>
@@ -2062,6 +2102,7 @@ const views = {
     init: async () => {
       const progressBar = document.querySelector('#processing-progress > div');
       const statusText = document.getElementById('processing-status');
+      const icon = document.getElementById('processing-icon');
       
       // requestId로 요청 경쟁 방지
       const requestId = ++currentRequestId;
@@ -2101,22 +2142,58 @@ const views = {
         }, 500);
         
       } catch (error) {
+        // Abort 에러는 조용히 처리
+        if (error.message === 'ABORTED') {
+          console.log('[Processing] Request aborted');
+          return;
+        }
+        
         // 요청이 무효화되었으면 에러도 무시
         if (requestId !== currentRequestId) {
           console.log('Error from outdated request, ignoring');
           return;
         }
         
+        // ✅ [PATCH] 429 에러 시 카운트다운 UI (멈춤 방지)
+        if (error.statusCode === 429 && error.retryAfterSec) {
+          console.log('[429 HANDLING] Starting countdown:', error.retryAfterSec, 'seconds');
+          
+          // 아이콘을 시계로 변경
+          icon.className = 'fas fa-clock text-6xl text-yellow-500';
+          progressBar.style.backgroundColor = '#eab308'; // yellow-500
+          progressBar.style.width = '100%';
+          
+          let remainingSec = error.retryAfterSec;
+          statusText.textContent = `⏱️ 요청 한도 초과: ${remainingSec}초 후 자동 재시도...`;
+          
+          const countdownInterval = setInterval(() => {
+            remainingSec -= 1;
+            if (remainingSec <= 0) {
+              clearInterval(countdownInterval);
+              statusText.textContent = '잠시만 기다려주세요...';
+              // 자동으로 뒤로가기
+              setTimeout(() => {
+                navManager.navBack();
+              }, 500);
+              return;
+            }
+            statusText.textContent = `⏱️ 요청 한도 초과: ${remainingSec}초 후 자동 재시도...`;
+          }, 1000);
+          
+          return;
+        }
+        
+        // 일반 에러 처리
         progressBar.style.width = '100%';
         progressBar.style.backgroundColor = '#ef4444';
+        icon.className = 'fas fa-exclamation-triangle text-6xl text-red-500';
         
-        // ✅ Rate Limit 에러 시 더 친절한 메시지
         const isRateLimit = error.message && error.message.includes('429');
         const errorMsg = isRateLimit
-          ? '⏱️ API 요청 한도 초과\n\nGemini API 무료 티어의 분당 요청 제한에 도달했습니다.\n1분 정도 기다린 후 다시 시도해주세요.'
+          ? '⏱️ API 요청 한도 초과\n\nGemini API 무료 티어의 분당 요청 제한에 도달했습니다.\n잠시 후 다시 시도해주세요.'
           : `❌ AI 분석 실패\n\n오류: ${error.message}\n\n다시 시도해주세요.`;
         
-        statusText.textContent = isRateLimit ? '요청 한도 초과 - 잠시 후 재시도' : `분석 실패: ${error.message}`;
+        statusText.textContent = isRateLimit ? '요청 한도 초과' : `분석 실패: ${error.message.slice(0, 50)}`;
         
         setTimeout(() => {
           alert(errorMsg);
