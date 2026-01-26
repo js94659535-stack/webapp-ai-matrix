@@ -211,15 +211,21 @@
       console.error('[MATRIX-SAFETY] ❌ textarea value:', $(SEL.textarea)?.value);
       
       setUI(false, '텍스트를 입력하거나 음성 녹음을 완료해주세요.');
-      alert('텍스트를 입력하거나 음성 녹음을 완료해주세요.');
-      return null;
+      throw new Error('EMPTY_INPUT');
     }
 
     console.log('[MATRIX-SAFETY] ✅ Text validated, length:', text.length);
     console.log('[MATRIX-SAFETY] ✅ First 50 chars:', text.slice(0, 50));
 
     // 원본 함수 호출
-    return _originalRequestMatrix.call(this);
+    const result = await _originalRequestMatrix.call(this);
+    
+    // ✅ PATCH: null 결과 차단
+    if (!result) {
+      throw new Error('MATRIX_NULL_FROM_REQUEST');
+    }
+    
+    return result;
   }
 
   // ✅ 전역 노출 (안전한 래핑 버전)

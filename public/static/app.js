@@ -2112,7 +2112,16 @@ const views = {
       progressBar.style.width = '30%';
       
       try {
-        statusText.textContent = 'Gemini AI가 학습 자료를 분석하고 있습니다...';
+        // ✅ PATCH: callMatrixAPI 타임아웃 + null 방지 + 에러 표면화
+        const withTimeout = (p, ms = 25000) => {
+          let t;
+          const timeout = new Promise((_, rej) => {
+            t = setTimeout(() => rej(new Error('MATRIX_TIMEOUT')), ms);
+          });
+          return Promise.race([p, timeout]).finally(() => clearTimeout(t));
+        };
+        
+        statusText.textContent = 'Gemini AI가 분석 중입니다... (최대 25초)';
         
         // ✅ PATCH: 입력 텍스트 유효성 검증
         if (!appState.inputText || !appState.inputText.trim()) {
@@ -2122,8 +2131,12 @@ const views = {
         
         console.log('[Processing] ✅ Input text length:', appState.inputText.length);
         
-        // POST /api/matrix 호출
-        const matrixData = await callMatrixAPI(appState.inputText);
+        // POST /api/matrix 호출 (타임아웃 25초)
+        const matrixData = await withTimeout(callMatrixAPI(appState.inputText), 25000);
+        
+        if (!matrixData) {
+          throw new Error('MATRIX_NULL');
+        }
         
         // 최신 요청만 반영 (요청 경쟁 방지)
         if (requestId !== currentRequestId) {
@@ -2179,6 +2192,28 @@ const views = {
           console.log('Error from outdated request, ignoring');
           return;
         }
+        
+        // ✅ PATCH: 타임아웃/null 에러 처리 추가
+        console.error('[Processing] ❌ Matrix failed:', error);
+        
+        progressBar.style.width = '100%';
+        
+        const msg =
+          error?.message === 'MATRIX_TIMEOUT'
+            ? '분석 응답이 지연되고 있습니다. 다시 시도하거나 입력 화면으로 돌아가세요.'
+            : error?.message === 'MATRIX_NULL'
+            ? '분석 결과가 비어있습니다. 다시 시도해주세요.'
+            : (error?.message || '분석 중 오류가 발생했습니다.');
+        
+        statusText.textContent = msg;
+        
+        // ✅ 2초 후 입력으로 자동 복귀(사용자가 버튼 누를 시간은 줌)
+        setTimeout(() => {
+          // result로 보내지 말고 입력으로 돌려서 다시 시도 가능하게
+          try { navManager.navTo('input'); } catch(e) {}
+        }, 2000);
+        
+        return;
         
         // ✅ [PATCH] 429 에러 시 카운트다운 UI (멈춤 방지)
         if (error.statusCode === 429 && error.retryAfterSec) {
@@ -2237,28 +2272,58 @@ const views = {
       // ✅ PATCH A: 데이터 방어 - matrixData null 시 STT 텍스트 존재 여부 확인
       if (!data) {
         // STT 텍스트가 있으면 에러 메시지 차단 (분석 진행 중일 가능성)
+        // ✅ PATCH: result에서 무한 "분석 준비 중" 금지 → 재시도/입력으로 버튼 제공
         if (appState.inputText && appState.inputText.trim()) {
-          console.warn('[PATCH-A] MatrixData null but inputText exists – suppress error message');
-          console.log('[PATCH-A] inputText length:', appState.inputText.length);
-          
-          // 임시 대기 메시지
           return `
             <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
-              <i class="fas fa-spinner fa-spin text-6xl text-blue-500 mb-4"></i>
-              <h2 class="text-2xl font-bold text-gray-800 mb-4">분석 준비 중...</h2>
-              <p class="text-gray-600 mb-6">입력된 텍스트를 분석하고 있습니다.</p>
+              <i class="fas fa-clock text-6xl text-blue-500 mb-4"></i>
+              <h2 class="text-2xl font-bold text-gray-800 mb-2">분석이 지연되고 있습니다</h2>
+              <p class="text-gray-600 mb-6">25초 이상 응답이 없으면 네트워크/레이트리밋/엔진 응답 지연일 수 있습니다.</p>
+              <div class="flex items-center justify-center gap-3">
+                <button id="btn-retry-analysis" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">
+                  다시 시도
+                </button>
+                <button id="btn-back-input" class="px-4 py-2 bg-gray-200 text-gray-800 rounded hover:bg-gray-300">
+                  입력으로
+                </button>
+                <button id="btn-clear-all" class="px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600">
+                  지우기
+                </button>
+              </div>
             </div>
+            <script>
+              (function(){
+                const $ = (id)=>document.getElementById(id);
+                $('btn-retry-analysis')?.addEventListener('click', ()=> {
+                  try { navManager.navTo('processing'); } catch(e) {}
+                });
+                $('btn-back-input')?.addEventListener('click', ()=> {
+                  try { navManager.navTo('input'); } catch(e) {}
+                });
+                $('btn-clear-all')?.addEventListener('click', ()=> {
+                  try {
+                    appState.inputText = '';
+                    appState.matrixData = null;
+                    appState.quizData = null;
+                    const ta = document.querySelector('textarea#input-text');
+                    if (ta) ta.value = '';
+                    if (typeof window.stopSTT === 'function') window.stopSTT();
+                    navManager.navTo('home');
+                  } catch(e) {}
+                });
+              })();
+            </script>
           `;
         }
         
-        // inputText도 없으면 정상적인 에러 메시지 표시
+        // inputText도 없으면 기존 "데이터가 없습니다" UI 유지
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
             <i class="fas fa-exclamation-triangle text-6xl text-yellow-500 mb-4"></i>
             <h2 class="text-2xl font-bold text-gray-800 mb-4">데이터가 없습니다</h2>
             <p class="text-gray-600 mb-6">먼저 학습 자료를 입력하고 분석해주세요.</p>
-            <button id="btn-go-input" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
-              입력 화면으로 <i class="fas fa-arrow-right ml-2"></i>
+            <button class="px-6 py-3 bg-blue-600 text-white rounded hover:bg-blue-700" onclick="navManager.navTo('input')">
+              입력 화면으로
             </button>
           </div>
         `;
