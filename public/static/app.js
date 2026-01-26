@@ -39,6 +39,22 @@ function normalizeImportance(imp) {
   return 'low';
 }
 
+// ✅ API 요약 키 호환 유틸 (서버 구현 차이 흡수)
+function pickSummaryText(summaryObj, level) {
+  const s = summaryObj || {};
+
+  // 후보 키들(가능한 변형 전부 흡수)
+  const briefCandidates = [s.simple, s.brief, s.short, s.concise, s.summaryBrief, s.summary_simple];
+  const standardCandidates = [s.detailed, s.standard, s.normal, s.mid, s.summaryStandard, s.summary_standard];
+  const detailCandidates = [s.technical, s.detail, s.detailedPlus, s.long, s.full, s.summaryDetail, s.summary_detail];
+
+  const first = (arr) => arr.find(v => typeof v === 'string' && v.trim().length);
+
+  if (level === 'brief') return first(briefCandidates) || first(standardCandidates) || first(detailCandidates) || '';
+  if (level === 'standard') return first(standardCandidates) || first(briefCandidates) || first(detailCandidates) || '';
+  return first(detailCandidates) || first(standardCandidates) || first(briefCandidates) || '';
+}
+
 // ============================================
 // Navigation Stack Manager (불변조건 2)
 // ============================================
@@ -131,7 +147,7 @@ class NavigationManager {
 }
 
 // ============================================
-// STT Manager (불변조건 1)
+// STT Manager (불변조건 1) - PATCH 강화본
 // ============================================
 class STTManager {
   constructor() {
@@ -141,6 +157,16 @@ class STTManager {
     this.interimText = '';
     this.cursorPosition = 0;
     this.initialized = false;
+
+    this._restartTimer = null;
+    this._lastStartAt = 0;
+  }
+
+  _setStatus(msg, isError = false) {
+    const el = document.getElementById('stt-status');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = `text-sm mt-2 min-h-6 ${isError ? 'text-red-500' : 'text-gray-500'}`;
   }
 
   init(textarea) {
@@ -149,9 +175,16 @@ class STTManager {
       this.textarea = textarea;
       return true;
     }
-    
+
     this.textarea = textarea;
-    
+
+    // ✅ HTTPS/보안 컨텍스트 방어
+    if (!window.isSecureContext) {
+      this._setStatus('⚠️ 마이크(STT)는 HTTPS(보안 연결)에서만 안정적으로 동작합니다.', true);
+      this.initialized = false;
+      return false;
+    }
+
     // Web Speech API 초기화
     if ('webkitSpeechRecognition' in window) {
       this.initialized = true;
@@ -160,112 +193,143 @@ class STTManager {
       this.recognition.interimResults = true;
       this.recognition.lang = 'ko-KR';
 
+      this.recognition.onstart = () => {
+        this._setStatus('🎤 인식 중...');
+      };
+
       this.recognition.onresult = (event) => {
         let interim = '';
         let final = '';
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            final += transcript;
-          } else {
-            interim += transcript;
-          }
+          if (event.results[i].isFinal) final += transcript;
+          else interim += transcript;
         }
 
         // Final 결과 처리 (확정된 텍스트)
         if (final) {
           this.insertText(final);
           this.interimText = '';
+          this._setStatus('🎤 인식 중...');
         }
 
         // Interim 결과 표시 (실시간 텍스트)
         if (interim) {
           this.interimText = interim;
-          this.showInterim(interim);
+          this._setStatus(`🎤 인식 중: ${interim}`);
         }
       };
 
       this.recognition.onerror = (event) => {
         console.error('Speech recognition error:', event.error);
+
+        // ✅ 가장 흔한 실패: 권한/차단/오디오 캡처 불가
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          this._setStatus('🚫 마이크 권한이 차단되었습니다. 브라우저 주소창 왼쪽 🔒에서 마이크 허용 후 새로고침하세요.', true);
+          this.isRecording = false;
+          return;
+        }
+        if (event.error === 'audio-capture') {
+          this._setStatus('⚠️ 마이크 장치를 찾을 수 없습니다. Windows 설정에서 입력 장치 확인 후 다시 시도하세요.', true);
+          return;
+        }
+
+        this._setStatus(`⚠️ STT 오류: ${event.error}`, true);
       };
 
       this.recognition.onend = () => {
-        if (this.isRecording) {
-          // 자동으로 다시 시작 (200ms 딜레이로 중복 start 방지)
-          try {
-            setTimeout(() => {
-              if (this.isRecording) {
-                this.recognition.start();
-              }
-            }, 200);
-          } catch (e) {
-            console.error('Failed to restart STT:', e);
-          }
+        // ✅ stop()으로 껐으면 재시작 금지
+        if (!this.isRecording) return;
+
+        // ✅ 탭 비활성/포커스 없으면 재시작 지연
+        if (document.hidden || !document.hasFocus()) {
+          this._restartTimer = setTimeout(() => {
+            if (this.isRecording && !document.hidden) this._safeStart();
+          }, 800);
+          return;
         }
+
+        // ✅ 자동 재시작(충돌 방지)
+        this._restartTimer = setTimeout(() => {
+          if (this.isRecording) this._safeStart();
+        }, 250);
       };
 
       return true;
     } else {
-      console.warn('Speech recognition not supported');
+      this._setStatus('⚠️ 이 브라우저는 음성 인식을 지원하지 않습니다. Chrome을 사용해주세요.', true);
       this.initialized = false;
       return false;
     }
   }
 
+  _safeStart() {
+    if (!this.recognition) return;
+    const now = Date.now();
+    // ✅ start 연속호출 방지
+    if (now - this._lastStartAt < 300) return;
+    this._lastStartAt = now;
+
+    try {
+      this.recognition.start();
+    } catch (e) {
+      console.error('Failed to start STT:', e);
+      // start 충돌은 흔함. 잠깐 뒤 재시도(녹음 중일 때만)
+      if (this.isRecording) {
+        this._restartTimer = setTimeout(() => {
+          if (this.isRecording) this._safeStart();
+        }, 400);
+      }
+    }
+  }
+
   start() {
     if (!this.recognition || this.isRecording) return;
-    
+
     // 현재 커서 위치 저장
     this.cursorPosition = this.textarea.selectionStart;
     this.isRecording = true;
     this.interimText = '';
-    
-    try {
-      this.recognition.start();
-      console.log('STT started at cursor position:', this.cursorPosition);
-    } catch (e) {
-      console.error('Failed to start STT:', e);
-    }
+
+    this._setStatus('🎤 인식 준비 중...');
+    this._safeStart();
   }
 
   stop() {
     if (!this.recognition || !this.isRecording) return;
-    
+
     this.isRecording = false;
-    this.recognition.stop();
     this.interimText = '';
-    console.log('STT stopped');
+
+    if (this._restartTimer) {
+      clearTimeout(this._restartTimer);
+      this._restartTimer = null;
+    }
+
+    try {
+      this.recognition.stop();
+    } catch (e) {
+      console.error('Failed to stop STT:', e);
+    }
+
+    this._setStatus('');
   }
 
   insertText(text) {
-    // 현재 textarea 값
+    // ✅ 불변조건1 유지: 현재 커서 위치 기준 삽입(유실 방지)
     const currentValue = this.textarea.value;
-    
-    // 사용자가 타이핑/붙여넣기로 커서를 옮겼을 수 있으므로 현재 커서 위치 확인
     const actualCursorPos = this.textarea.selectionStart;
-    
-    // 커서 위치에 텍스트 삽입
+
     const before = currentValue.substring(0, actualCursorPos);
     const after = currentValue.substring(actualCursorPos);
-    
+
     this.textarea.value = before + text + after;
-    
-    // 새로운 커서 위치 설정
+
     const newCursorPos = actualCursorPos + text.length;
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
     this.cursorPosition = newCursorPos;
-    
-    console.log('Inserted text:', text, 'at position:', actualCursorPos);
-  }
-
-  showInterim(text) {
-    // Interim 텍스트를 임시로 표시 (회색으로 표시)
-    const statusElement = document.getElementById('stt-status');
-    if (statusElement) {
-      statusElement.textContent = `🎤 인식 중: ${text}`;
-    }
   }
 }
 
@@ -376,16 +440,9 @@ function generateSessionId() {
 // ============================================
 // Helper Functions
 // ============================================
-function normalizeImportance(importance) {
-  if (!importance) return 'medium';
-  const lower = String(importance).toLowerCase();
-  if (lower === 'high') return 'high';
-  if (lower === 'low') return 'low';
-  return 'medium';
-}
-
 // ===============================
 // Mindmap SVG Engine (Ticket 7)
+// ===============================
 // ===============================
 
 // [A] SVG 텍스트 안전 처리 (innerHTML 금지, textContent만 사용)
@@ -1648,35 +1705,37 @@ const views = {
       let contentHTML = '';
       
       if (appState.displayMode === 'summary') {
-        // 요약 모드
-        const summaryLevel = appState.summaryLevel;
-        
+        const level = appState.summaryLevel;
+
+        const briefText = pickSummaryText(summary, 'brief');
+        const standardText = pickSummaryText(summary, 'standard');
+        const detailText = pickSummaryText(summary, 'detail');
+
         contentHTML = `
           <div class="space-y-4">
-            <!-- 간단 요약 (모든 레벨에서 표시) -->
             <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
               <h4 class="font-bold text-green-800 mb-2">간단 요약</h4>
-              <p class="text-gray-700">${escapeHTML(summary.simple) || '데이터 없음'}</p>
+              <p class="text-gray-700">${escapeHTML(briefText) || '데이터 없음'}</p>
             </div>
-            
-            ${summaryLevel === 'standard' || summaryLevel === 'detail' ? `
+
+            ${(level === 'standard' || level === 'detail') ? `
               <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
-                <h4 class="font-bold text-blue-800 mb-2">상세 요약</h4>
-                <p class="text-gray-700">${escapeHTML(summary.detailed) || '데이터 없음'}</p>
+                <h4 class="font-bold text-blue-800 mb-2">표준 요약</h4>
+                <p class="text-gray-700">${escapeHTML(standardText) || '데이터 없음'}</p>
               </div>
             ` : ''}
-            
-            ${summaryLevel === 'detail' ? `
+
+            ${(level === 'detail') ? `
               <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
-                <h4 class="font-bold text-purple-800 mb-2">전문 요약</h4>
-                <p class="text-gray-700">${escapeHTML(summary.technical) || '데이터 없음'}</p>
+                <h4 class="font-bold text-purple-800 mb-2">상세 요약</h4>
+                <p class="text-gray-700">${escapeHTML(detailText) || '데이터 없음'}</p>
               </div>
             ` : ''}
           </div>
         `;
-        
-        if (!summary.simple && !summary.detailed && !summary.technical) {
-          contentHTML = '<p class="text-gray-500 text-center py-8">요약 데이터가 없습니다.</p>';
+
+        if (!briefText && !standardText && !detailText) {
+          contentHTML = '<p class="text-gray-500 text-center py-8">요약 데이터가 없습니다. (API 응답 키 확인 필요)</p>';
         }
       } else if (appState.displayMode === 'structure') {
         // "참고서식 구조화"는 pointMap 기반으로 렌더링
@@ -2148,17 +2207,32 @@ const FixedResultControls = (() => {
 
       if (action === 'set-level') {
         if (!LEVELS.includes(value)) return;
+        const hasMatrix = !!appState.matrixData;
+        if (!hasMatrix) return; // 데이터 없으면 클릭 무시
         appState.summaryLevel = value;
         syncUI();
-        // ✅ 화면 재렌더 (result면 즉시 반영, 아니면 상태만 유지)
-        navManager.render();
+        // 현재 result 뷰가 아니면 result로 이동
+        const currentView = navManager.getCurrentView();
+        if (currentView !== 'result') {
+          navManager.navTo('result');
+        } else {
+          navManager.render();
+        }
       }
 
       if (action === 'set-mode') {
         if (!MODES.includes(value)) return;
+        const hasMatrix = !!appState.matrixData;
+        if (!hasMatrix) return; // 데이터 없으면 클릭 무시
         appState.displayMode = value;
         syncUI();
-        navManager.render();
+        // 현재 result 뷰가 아니면 result로 이동
+        const currentView = navManager.getCurrentView();
+        if (currentView !== 'result') {
+          navManager.navTo('result');
+        } else {
+          navManager.render();
+        }
       }
     });
 
@@ -2170,9 +2244,14 @@ const FixedResultControls = (() => {
     const el = ensureRoot();
     if (!el) return;
 
+    // ✅ matrixData 여부로 컨트롤 활성화 여부 결정
+    const hasMatrix = !!appState.matrixData;
+    const controlsEnabled = hasMatrix;
+
     // level 버튼 스타일 동기화
     el.querySelectorAll('button[data-action="set-level"]').forEach(b => {
       const v = b.dataset.value;
+      b.disabled = !controlsEnabled;
       if (v === appState.summaryLevel) {
         b.classList.remove('bg-gray-200','text-gray-700','hover:bg-gray-300');
         b.classList.add('bg-blue-500','text-white');
@@ -2180,11 +2259,17 @@ const FixedResultControls = (() => {
         b.classList.remove('bg-blue-500','text-white');
         b.classList.add('bg-gray-200','text-gray-700','hover:bg-gray-300');
       }
+      if (!controlsEnabled) {
+        b.classList.add('opacity-50','cursor-not-allowed');
+      } else {
+        b.classList.remove('opacity-50','cursor-not-allowed');
+      }
     });
 
     // mode 버튼 스타일 동기화
     el.querySelectorAll('button[data-action="set-mode"]').forEach(b => {
       const v = b.dataset.value;
+      b.disabled = !controlsEnabled;
       if (v === appState.displayMode) {
         b.classList.remove('bg-gray-200','text-gray-700','hover:bg-gray-300');
         b.classList.add('bg-green-500','text-white');
@@ -2192,18 +2277,22 @@ const FixedResultControls = (() => {
         b.classList.remove('bg-green-500','text-white');
         b.classList.add('bg-gray-200','text-gray-700','hover:bg-gray-300');
       }
+      if (!controlsEnabled) {
+        b.classList.add('opacity-50','cursor-not-allowed');
+      } else {
+        b.classList.remove('opacity-50','cursor-not-allowed');
+      }
     });
   }
 
-  // ✅ 어떤 뷰에서 보일지 정책(필요하면 늘리세요)
-  // - 지금은 result / quiz 화면에서만 노출 추천
+  // ✅ 모든 뷰에서 항상 표시 (비활성화 상태로 유지)
   function setVisibleByView(viewName) {
     const el = ensureRoot();
     if (!el) return;
 
-    const shouldShow = (viewName === 'result'); // 필요시: || viewName==='quiz'
-    el.classList.toggle('hidden', !shouldShow);
-    if (shouldShow) syncUI();
+    // 항상 표시 (hidden 제거)
+    el.classList.remove('hidden');
+    syncUI(); // 항상 상태 동기화
   }
 
   return {
