@@ -163,38 +163,9 @@ app.post('/api/ai/analyze', async (c) => {
     // userId fallback: IP 주소 기반
     const effectiveUserId = userId || c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || 'anonymous'
 
-    const db = c.env.DB
-    const LIMIT_PER_MIN = 4 // Free tier 보호: 분당 4회로 제한
-
-    // 1) Rate Limit 체크
-    const rl = await checkAndConsumeRateLimit(db, effectiveUserId, LIMIT_PER_MIN)
-    if (!rl.ok) {
-      c.header('Retry-After', String(rl.retryAfterSec))
-      return c.json({
-        ok: false,
-        error: {
-          code: 'RATE_LIMIT',
-          message: `분당 요청 한도 초과 (${LIMIT_PER_MIN}회). ${rl.retryAfterSec}초 후 재시도하세요.`,
-          retryAfterSec: rl.retryAfterSec
-        }
-      }, 429)
-    }
-
-    // 2) 캐시 체크 (동일 텍스트 재사용)
-    const cacheKey = await sha256Hex(`gemini-2.0-flash|analyze|${mode}|${text}`)
-    const cached = await getCache(db, cacheKey)
-    if (cached) {
-      console.log('[CACHE HIT] Returning cached response for', cacheKey.slice(0, 16))
-      return c.json({
-        ok: true,
-        cached: true,
-        data: cached
-      })
-    }
-
-    // ✅ analyze는 matrix로 "완전 위임"하여 엔진 1개로 고정 (dedupe/레이트리밋/캐시 정책 통일)
-    // 프론트는 /api/matrix만 쓰게 유지하는 것을 권장
-    // (필요하면 mode를 matrix 프롬프트에 반영하는 방식으로 확장)
+    // ✅ [PROXY-ONLY] analyze는 matrix로 "완전 위임" (이중 레이트리밋 제거)
+    // Rate Limit/Cache는 /api/matrix에서만 체크 → 1회 호출 = 1회 차감
+    // 프론트는 /api/matrix 직접 호출 권장 (analyze는 호환성 유지용)
     const req = new Request(new URL('/api/matrix', c.req.url).toString(), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
