@@ -913,6 +913,7 @@ function renderMindmapSVG(mountEl, graph, uiState) {
   for (const n of nodes) {
     const group = document.createElementNS(svg.namespaceURI, 'g');
     group.setAttribute('cursor', 'pointer');
+    group.setAttribute('data-node', '1'); // ✅ PATCH 5: 이 g는 노드임
 
     // 클릭 영역(투명 큰 원)
     const hit = document.createElementNS(svg.namespaceURI, 'circle');
@@ -1030,19 +1031,21 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     return { x: sp.x, y: sp.y };
   }
 
-  // drag pan - 개선된 pan 조건
+  // ✅ PATCH 5: Pan 시작 조건 완화(노드만 예외 처리)
   svg.addEventListener('mousedown', (e) => {
-    if (e.button !== 0) return; // 좌클릭만
-    
-    // Pan 조건 개선: 노드의 circle/text만 차단, 링크/배경/hitArea는 허용
+    if (e.button !== 0) return;
+
+    // ✅ 노드 위에서는 pan 시작 금지 (클릭/선택이 우선)
     const target = e.target;
-    const nodeGroup = target.closest('.mindmap-node-group');
-    
-    // 노드의 circle이나 text 위에서는 pan 차단 (hitArea는 허용)
-    if (nodeGroup && (target.tagName === 'circle' || target.tagName === 'text')) {
+    if (target && target.closest && target.closest('[data-node="1"]')) {
       return;
     }
-    
+
+    // tooltip 위에서도 pan 시작 금지(선택 사항)
+    if (target && target.closest && target.closest('g') === gTooltip) {
+      return;
+    }
+
     isPanning = true;
     panStart = { x: e.clientX, y: e.clientY, tx: viewState.tx, ty: viewState.ty };
     hideTooltip();
@@ -1055,6 +1058,7 @@ function renderMindmapSVG(mountEl, graph, uiState) {
 
   const mmMove = (e) => {
     if (!isPanning) return;
+    e.preventDefault(); // ✅ PATCH 5: 드래그 중 텍스트 선택 방지
     const dx = e.clientX - panStart.x;
     const dy = e.clientY - panStart.y;
     viewState.tx = panStart.tx + dx;
