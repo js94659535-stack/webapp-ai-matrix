@@ -363,23 +363,23 @@ function importanceScore(imp) {
   return 1;
 }
 
-// 간단 해시(고정 ID 생성용)
+// FNV-1a 해시(고정 ID 생성용) ✅ 필수 #5
 function hashStr(s) {
-  let h = 0;
+  let h = 2166136261;
   for (let i = 0; i < s.length; i++) {
-    h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  return Math.abs(h).toString(36);
+  return (h >>> 0).toString(36);
 }
 
-// id 생성(안정적, 해시 기반)
+// id 생성(안정적) ✅ random 제거
 function slugId(prefix, s) {
   const base = safeText(s).toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '-')  // 유니코드 문자/숫자만 남기고 -
     .replace(/^-+|-+$/g, '')
     .slice(0, 48);
-  const hash = hashStr(s);
-  return `${prefix}-${base || 'x'}-${hash}`;
+  return `${prefix}-${base || 'x'}-${hashStr(base)}`;
 }
 
 // [B] pointMap -> graph(nodes, links)
@@ -1048,15 +1048,10 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     hideTooltip();
   });
 
-  // window 이벤트 누적 방지: 기존 핸들러 제거
-  if (uiState._mmMove) {
-    window.removeEventListener('mousemove', uiState._mmMove);
-    delete uiState._mmMove;
-  }
-  if (uiState._mmUp) {
-    window.removeEventListener('mouseup', uiState._mmUp);
-    delete uiState._mmUp;
-  }
+  // ✅ 필수 #4: window mousemove/mouseup 리스너 누적 제거
+  // ===== 기존 window 리스너 누적 방지 =====
+  if (uiState && uiState._mmMove) window.removeEventListener('mousemove', uiState._mmMove);
+  if (uiState && uiState._mmUp) window.removeEventListener('mouseup', uiState._mmUp);
 
   const mmMove = (e) => {
     if (!isPanning) return;
@@ -1071,35 +1066,37 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     isPanning = false;
   };
 
+  if (uiState) {
+    uiState._mmMove = mmMove;
+    uiState._mmUp = mmUp;
+  }
+
   window.addEventListener('mousemove', mmMove);
   window.addEventListener('mouseup', mmUp);
-  
-  // 핸들러 참조 저장
-  uiState._mmMove = mmMove;
-  uiState._mmUp = mmUp;
 
-  // wheel zoom (cursor anchored - 개선된 커서 중심 확대/축소)
+  // ✅ 필수 #2: wheel zoom "커서 고정" 정확 구현
   svg.addEventListener('wheel', (e) => {
     e.preventDefault();
+
     const delta = Math.sign(e.deltaY);
-    const zoomFactor = delta > 0 ? 0.92 : 1.08;
+    const zoomFactor = (delta > 0) ? 0.92 : 1.08;
     const newScale = Math.min(2.2, Math.max(0.6, viewState.scale * zoomFactor));
-    
     if (newScale === viewState.scale) return;
-    
-    // 커서 위치를 SVG 좌표계로 변환
+
+    // 커서 좌표 -> SVG 좌표(viewBox 기준)
     const p = clientToSvgPoint(e.clientX, e.clientY);
-    // 월드 좌표(실제 노드 위치)에서 커서가 가리키는 점
+
+    // transform: translate(tx,ty) scale(s)
+    // world = (p - t)/s
     const worldX = (p.x - viewState.tx) / viewState.scale;
     const worldY = (p.y - viewState.ty) / viewState.scale;
-    
-    // 스케일 적용
+
     viewState.scale = newScale;
-    
-    // translate를 조정하여 커서 위치를 고정
+
+    // t' = p - world*s'
     viewState.tx = p.x - worldX * viewState.scale;
     viewState.ty = p.y - worldY * viewState.scale;
-    
+
     applyTransform();
   }, { passive: false });
 
@@ -1657,7 +1654,7 @@ const views = {
       
       if (btnRestart) {
         btnRestart.addEventListener('click', () => {
-          // 불변조건: appState 객체 재할당 금지, 필드만 리셋
+          // ✅ 필수 #1: appState를 재할당하지 말고 필드만 초기화 (불변조건/상태키 보존)
           appState.inputText = '';
           appState.matrixData = null;
           appState.quizData = null;
@@ -1667,7 +1664,10 @@ const views = {
           appState.displayMode = 'summary';
           appState.expandedNodes = new Set();
           appState.selectedMindmapNodeId = null;
+
+          // pan/zoom 상태 초기화(원하면)
           delete appState._mindmapViewState;
+
           navManager.navHome();
         });
       }
