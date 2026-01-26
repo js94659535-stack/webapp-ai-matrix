@@ -426,10 +426,6 @@ class STTManager {
 
     this._setStatus('🎤 녹음이 종료되었습니다.');
     console.log('[STT] Stopped, baseText updated to current textarea value');
-    }
-
-    // ✅ 중복 캐시 유지 (다음 녹음에서도 중복 방지)
-    this._setStatus('');
   }
 
   insertText(text) {
