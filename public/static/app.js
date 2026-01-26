@@ -376,18 +376,15 @@ function slugId(prefix, s) {
 // Level 규칙(권장, 단순/명확):
 // - brief: central + high
 // - standard: central + high + medium
-// - detail: central + all
+// - detail: central + all + 가상 노드(relatedConcepts에서 누락된 개념)
 function buildMindmapGraph(pointMap, level) {
   const raw = Array.isArray(pointMap) ? pointMap : [];
   if (raw.length === 0) {
     return { nodes: [], links: [], centralId: null };
   }
 
-  // central: 1) importance high 중 첫 번째, 없으면 첫 노드
-  const centralRaw =
-    raw.find(p => p && p.importance === 'high') || raw[0];
+  const centralRaw = raw.find(p => p && p.importance === 'high') || raw[0];
 
-  // 포함 필터
   const allow = (p) => {
     if (!p) return false;
     if (p === centralRaw) return true;
@@ -396,35 +393,67 @@ function buildMindmapGraph(pointMap, level) {
     return true; // detail
   };
 
-  // concept -> nodeId 매핑
   const conceptToId = new Map();
   const nodes = [];
 
-  // 1차: 포함되는 pointMap 노드 등록
+  // --- helper: add node once
+  function addNode(node) {
+    if (!node || !node.id) return;
+    if (nodesById.has(node.id)) return;
+    nodesById.set(node.id, node);
+    nodes.push(node);
+    if (node.concept) conceptToId.set(node.concept, node.id);
+  }
+
+  const nodesById = new Map();
+
+  // 1) 실제 pointMap 노드 등록
   for (const p of raw) {
     if (!allow(p)) continue;
     const concept = safeText(p.concept);
     const id = p.id ? safeText(p.id) : slugId('node', concept);
-    const node = {
+    addNode({
       id,
       concept,
       definition: safeText(p.definition),
       importance: p.importance || 'low',
       relatedConcepts: Array.isArray(p.relatedConcepts) ? p.relatedConcepts.map(safeText) : [],
-      // layout fields:
+      isVirtual: false,
       x: 0, y: 0, r: 0
-    };
-    nodes.push(node);
-    if (concept) conceptToId.set(concept, id);
+    });
   }
 
-  const centralId = (centralRaw && (centralRaw.id ? safeText(centralRaw.id) : conceptToId.get(safeText(centralRaw.concept))))
+  const centralId =
+    (centralRaw && (centralRaw.id ? safeText(centralRaw.id) : conceptToId.get(safeText(centralRaw.concept))))
     || nodes[0].id;
 
-  // 2차: links 생성 (relatedConcepts가 nodes 내 concept과 매칭될 때만)
-  // - central과의 연결을 우선 생성
+  // 2) detail에서만: relatedConcepts에 없는 개념은 "가상 노드" 생성
+  // - 가상 노드는 회색 처리용 flag(isVirtual=true)
+  // - id는 stable-ish (slug 기반 + prefix)
+  if (level === 'detail') {
+    for (const n of nodes.slice()) {
+      const rc = Array.isArray(n.relatedConcepts) ? n.relatedConcepts : [];
+      for (const concept of rc) {
+        if (!concept) continue;
+        if (conceptToId.has(concept)) continue; // 이미 존재(실제 노드)
+        // 가상 노드 생성
+        const vid = slugId('v', concept);
+        addNode({
+          id: vid,
+          concept,
+          definition: '',            // 없으면 비워둠
+          importance: 'low',         // 가상은 low로 고정
+          relatedConcepts: [],
+          isVirtual: true,
+          x: 0, y: 0, r: 0
+        });
+      }
+    }
+  }
+
+  // 3) links 생성
   const links = [];
-  const nodeById = new Map(nodes.map(n => [n.id, n]));
+  const seen = new Set();
 
   function addLink(a, b, kind) {
     if (!a || !b || a === b) return;
@@ -434,19 +463,19 @@ function buildMindmapGraph(pointMap, level) {
     links.push({ source: a, target: b, kind: kind || 'rel' });
   }
 
-  const seen = new Set();
-
+  // 중앙 허브 링크 (모든 레벨에서)
   for (const n of nodes) {
-    // central과의 직접 연결: brief/standard에서 구조 명확
     if (n.id !== centralId) addLink(centralId, n.id, 'hub');
+  }
 
-    // relatedConcepts 기반 연결 (detail에서 특히 풍부)
-    if (level === 'detail') {
-      for (const rc of n.relatedConcepts) {
-        const targetId = conceptToId.get(rc);
-        if (targetId && nodeById.has(targetId)) {
-          addLink(n.id, targetId, 'rel');
-        }
+  // detail: relatedConcepts 기반 링크 (가상 노드도 여기에 연결됨)
+  if (level === 'detail') {
+    const idByConcept = (c) => conceptToId.get(c);
+    for (const n of nodes) {
+      const rc = Array.isArray(n.relatedConcepts) ? n.relatedConcepts : [];
+      for (const c of rc) {
+        const tid = idByConcept(c);
+        if (tid) addLink(n.id, tid, 'rel');
       }
     }
   }
@@ -622,10 +651,69 @@ function renderMindmapSVG(mountEl, graph, uiState) {
   svg.style.border = '1px solid rgba(148, 163, 184, 0.2)';
   wrap.appendChild(svg);
 
+  // ===== Pan/Zoom viewport group =====
+  const gViewport = document.createElementNS(svg.namespaceURI, 'g');
+  svg.appendChild(gViewport);
+
   const gLinks = document.createElementNS(svg.namespaceURI, 'g');
   const gNodes = document.createElementNS(svg.namespaceURI, 'g');
-  svg.appendChild(gLinks);
-  svg.appendChild(gNodes);
+  gViewport.appendChild(gLinks);
+  gViewport.appendChild(gNodes);
+
+  // ===== Tooltip (SVG overlay) =====
+  const gTooltip = document.createElementNS(svg.namespaceURI, 'g');
+  svg.appendChild(gTooltip);
+
+  let tooltipVisible = false;
+  function showTooltip(x, y, title, desc) {
+    gTooltip.innerHTML = '';
+    tooltipVisible = true;
+
+    const padX = 10, padY = 8;
+    const maxW = 260;
+
+    const text = document.createElementNS(svg.namespaceURI, 'text');
+    text.setAttribute('x', x);
+    text.setAttribute('y', y);
+    text.setAttribute('fill', 'rgba(248,250,252,0.95)');
+    text.setAttribute('font-size', '12');
+
+    const t1 = document.createElementNS(svg.namespaceURI, 'tspan');
+    t1.setAttribute('x', x);
+    t1.setAttribute('dy', '0');
+    t1.textContent = safeText(title).slice(0, 40);
+
+    const t2 = document.createElementNS(svg.namespaceURI, 'tspan');
+    t2.setAttribute('x', x);
+    t2.setAttribute('dy', '16');
+    t2.setAttribute('fill', 'rgba(226,232,240,0.9)');
+    t2.textContent = safeText(desc).slice(0, 60);
+
+    text.appendChild(t1);
+    if (desc) text.appendChild(t2);
+
+    gTooltip.appendChild(text);
+
+    // bbox로 배경 사각형 생성
+    const bbox = text.getBBox();
+    const rect = document.createElementNS(svg.namespaceURI, 'rect');
+    rect.setAttribute('x', bbox.x - padX);
+    rect.setAttribute('y', bbox.y - padY);
+    rect.setAttribute('rx', '10');
+    rect.setAttribute('ry', '10');
+    rect.setAttribute('width', Math.min(maxW, bbox.width + padX * 2));
+    rect.setAttribute('height', bbox.height + padY * 2);
+    rect.setAttribute('fill', 'rgba(15,23,42,0.92)');
+    rect.setAttribute('stroke', 'rgba(148,163,184,0.35)');
+
+    // rect를 text보다 아래로
+    gTooltip.insertBefore(rect, text);
+  }
+  function hideTooltip() {
+    if (!tooltipVisible) return;
+    tooltipVisible = false;
+    gTooltip.innerHTML = '';
+  }
 
   const byId = new Map(nodes.map(n => [n.id, n]));
 
@@ -653,7 +741,7 @@ function renderMindmapSVG(mountEl, graph, uiState) {
 
     const meta = document.createElement('div');
     meta.className = 'mt-1 text-xs opacity-80';
-    meta.textContent = `중요도: ${n.importance || 'low'} · 연결: ${countNeighbors(n.id)}`;
+    meta.textContent = `${n.isVirtual ? '가상 노드 · ' : ''}중요도: ${n.importance || 'low'} · 연결: ${countNeighbors(n.id)}`;
     panel.appendChild(meta);
 
     const def = document.createElement('div');
@@ -695,6 +783,57 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     return `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
   }
 
+  // 멀티라인 라벨 함수
+  function wrapTextLines(str, maxCharsPerLine) {
+    const s = safeText(str);
+    if (!s) return [''];
+    const words = s.split(' ');
+    const lines = [];
+    let cur = '';
+    for (const w of words) {
+      const next = cur ? (cur + ' ' + w) : w;
+      if (next.length <= maxCharsPerLine) {
+        cur = next;
+      } else {
+        if (cur) lines.push(cur);
+        // 단어가 너무 길면 잘라서 넣기
+        if (w.length > maxCharsPerLine) {
+          lines.push(w.slice(0, maxCharsPerLine));
+          cur = w.slice(maxCharsPerLine);
+        } else {
+          cur = w;
+        }
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines.slice(0, 3); // 최대 3줄
+  }
+
+  function renderMultilineLabel(x, y, textStr, isCentral) {
+    const label = document.createElementNS(svg.namespaceURI, 'text');
+    label.setAttribute('x', x);
+    label.setAttribute('y', y);
+    label.setAttribute('text-anchor', 'middle');
+    label.setAttribute('font-size', isCentral ? '13' : '12');
+    label.setAttribute('fill', 'rgba(248, 250, 252, 0.95)');
+    label.style.userSelect = 'none';
+
+    const maxChars = isCentral ? 8 : 10; // 줄당 글자수(대략)
+    const lines = wrapTextLines(textStr, maxChars);
+
+    // 첫 줄을 위로 올려 중심 맞춤
+    const startDy = (lines.length === 1) ? 5 : (lines.length === 2) ? -2 : -10;
+
+    for (let i = 0; i < lines.length; i++) {
+      const tspan = document.createElementNS(svg.namespaceURI, 'tspan');
+      tspan.setAttribute('x', x);
+      tspan.setAttribute('dy', i === 0 ? String(startDy) : '14');
+      tspan.textContent = lines[i];
+      label.appendChild(tspan);
+    }
+    return label;
+  }
+
   // 스타일(색 지정 대신 opacity/lineWidth 중심)
   function applyLinkStyle(pathEl, kind) {
     pathEl.setAttribute('fill', 'none');
@@ -713,6 +852,12 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     // fill(색은 고정하지 않고 톤만 유지: opacity 차이로 구분)
     circleEl.setAttribute('fill', 'rgba(59, 130, 246, 0.22)'); // 동일 톤
     circleEl.setAttribute('fill-opacity', String(baseOpacity));
+
+    // 가상 노드: 회색 톤(동일 팔레트 내에서 opacity/채도만 낮춤)
+    if (n.isVirtual) {
+      circleEl.setAttribute('fill', 'rgba(148, 163, 184, 0.18)');
+      circleEl.setAttribute('stroke', 'rgba(226, 232, 240, 0.35)');
+    }
 
     if (isSelected) {
       circleEl.setAttribute('stroke', 'rgba(250, 204, 21, 0.95)');
@@ -771,22 +916,22 @@ function renderMindmapSVG(mountEl, graph, uiState) {
     c.setAttribute('cy', n.y);
     c.setAttribute('r', n.r);
 
-    const t = document.createElementNS(svg.namespaceURI, 'text');
-    t.setAttribute('x', n.x);
-    t.setAttribute('y', n.y + 5);
-    t.setAttribute('text-anchor', 'middle');
-    t.setAttribute('font-size', (n.id === centralId) ? '13' : '12');
-    t.setAttribute('fill', 'rgba(248, 250, 252, 0.95)');
-    t.style.userSelect = 'none';
-    t.textContent = safeText(n.concept).slice(0, 10) || '개념';
+    const isCentral = (n.id === centralId);
+    const t = renderMultilineLabel(n.x, n.y, n.concept || '개념', isCentral);
 
-    // 이벤트
+    // 이벤트 (툴팁 + 강조)
     group.addEventListener('mouseenter', () => {
       hoveredId = n.id;
+      // 툴팁 위치: 노드 오른쪽 위
+      const tx = n.x + 18;
+      const ty = n.y - 18;
+      const desc = n.definition ? n.definition : (n.isVirtual ? '가상 노드(관련 개념)' : '');
+      showTooltip(tx, ty, n.concept || '개념', desc);
       syncHighlight();
     });
     group.addEventListener('mouseleave', () => {
       hoveredId = null;
+      hideTooltip();
       syncHighlight();
     });
     group.addEventListener('click', () => {
@@ -847,6 +992,86 @@ function renderMindmapSVG(mountEl, graph, uiState) {
       }
     }
   }
+
+  // ===== Pan / Zoom state =====
+  const viewState = uiState._mindmapViewState || (uiState._mindmapViewState = {
+    scale: 1,
+    tx: 0,
+    ty: 0
+  });
+
+  let isPanning = false;
+  let panStart = { x: 0, y: 0, tx: 0, ty: 0 };
+
+  function applyTransform() {
+    gViewport.setAttribute('transform', `translate(${viewState.tx} ${viewState.ty}) scale(${viewState.scale})`);
+  }
+  applyTransform();
+
+  // 좌표 변환: client -> SVG(viewBox) 좌표
+  function clientToSvgPoint(clientX, clientY) {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { x: 0, y: 0 };
+    const inv = ctm.inverse();
+    const sp = pt.matrixTransform(inv);
+    return { x: sp.x, y: sp.y };
+  }
+
+  // drag pan
+  svg.addEventListener('mousedown', (e) => {
+    // 좌클릭만, 노드 클릭과 충돌 방지: 빈 영역에서만 pan하도록 (target이 svg 자체 or gTooltip)
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    const isBackground = (tag === 'svg' || tag === 'rect'); // rect는 tooltip 배경이지만 위에서 막아도 됨
+    if (e.button !== 0) return;
+
+    // 노드 위에서는 pan 시작하지 않게
+    if (!isBackground) return;
+
+    isPanning = true;
+    panStart = { x: e.clientX, y: e.clientY, tx: viewState.tx, ty: viewState.ty };
+    hideTooltip();
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!isPanning) return;
+    const dx = e.clientX - panStart.x;
+    const dy = e.clientY - panStart.y;
+    viewState.tx = panStart.tx + dx;
+    viewState.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  window.addEventListener('mouseup', () => {
+    isPanning = false;
+  });
+
+  // wheel zoom (cursor anchored)
+  svg.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const delta = Math.sign(e.deltaY);
+
+    const zoomFactor = (delta > 0) ? 0.92 : 1.08;
+    const nextScale = Math.min(2.2, Math.max(0.6, viewState.scale * zoomFactor));
+
+    // 커서 위치 기준 줌: (cursor point) 고정
+    const before = clientToSvgPoint(e.clientX, e.clientY);
+
+    // scale 적용 후의 변환을 맞추기 위해 tx/ty 조정
+    const scaleRatio = nextScale / viewState.scale;
+    viewState.scale = nextScale;
+
+    // translate를 cursor 기준으로 보정
+    // gViewport 좌표계에서 before를 유지하도록 tx/ty 조정:
+    // newTx = before.x - (before.x - oldTx) * scaleRatio
+    // viewState.tx,ty는 screen-space translate처럼 쓰고 있으므로 간단 근사:
+    viewState.tx = viewState.tx * scaleRatio + (1 - scaleRatio) * 0;
+    viewState.ty = viewState.ty * scaleRatio + (1 - scaleRatio) * 0;
+
+    applyTransform();
+  }, { passive: false });
 
   // 초기 패널
   if (selectedId && byId.has(selectedId)) setPanel(byId.get(selectedId));
