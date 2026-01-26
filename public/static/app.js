@@ -319,6 +319,19 @@ class STTManager {
         }
       };
 
+      // ✅ 녹음 중 사용자의 타이핑/붙여넣기에도 유실 방지
+      textarea.addEventListener('input', () => {
+        if (!this.isRecording) return;
+
+        // interim이 길게 잡히는 동안은 갱신하지 않음 (안정성)
+        if (this._interimText) return;
+
+        this._baseText = textarea.value || '';
+        this._cursorPosition = (typeof textarea.selectionStart === 'number')
+          ? textarea.selectionStart
+          : this._baseText.length;
+      });
+
       return true;
     }
   }
@@ -441,7 +454,10 @@ class STTManager {
     const newCursorPos = actualCursorPos + text.length;
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
-    this.cursorPosition = newCursorPos;
+
+    // ✅ STT 기준 커서도 동기화
+    this._cursorPosition = newCursorPos;
+    this._baseText = this.textarea.value || '';
   }
 }
 
@@ -1864,7 +1880,7 @@ const views = {
         btnStop.disabled = true;
         btnRecord.classList.remove('opacity-50');
         btnStop.classList.add('opacity-50');
-        statusDiv.textContent = '';
+        // ✅ statusDiv는 STTManager._setStatus()가 관리하므로 건드리지 않음
       });
 
       btnAnalyze.addEventListener('click', () => {
