@@ -165,6 +165,7 @@ class STTManager {
 
     this._restartTimer = null;
     this._lastStartAt = 0;
+    this._finalTextLength = 0; // 확정된 텍스트 길이 추적
   }
 
   _setStatus(msg, isError = false) {
@@ -214,14 +215,19 @@ class STTManager {
 
         // Final 결과 처리 (확정된 텍스트)
         if (final) {
+          // 기존 interim 텍스트 제거 후 final 텍스트 삽입
+          this._removeInterimFromTextarea();
           this.insertText(final);
+          this._finalTextLength += final.length;
           this.interimText = '';
           this._setStatus('🎤 인식 중...');
         }
 
-        // Interim 결과 표시 (실시간 텍스트)
+        // Interim 결과 표시 (실시간 텍스트를 textarea에 표시)
         if (interim) {
+          this._removeInterimFromTextarea(); // 이전 interim 제거
           this.interimText = interim;
+          this._showInterimInTextarea(interim); // 새 interim 표시
           this._setStatus(`🎤 인식 중: ${interim}`);
         }
       };
@@ -296,6 +302,7 @@ class STTManager {
     this.cursorPosition = this.textarea.selectionStart;
     this.isRecording = true;
     this.interimText = '';
+    this._finalTextLength = 0; // 확정된 텍스트 길이 초기화
 
     this._setStatus('🎤 인식 준비 중...');
     this._safeStart();
@@ -305,7 +312,11 @@ class STTManager {
     if (!this.recognition || !this.isRecording) return;
 
     this.isRecording = false;
+    
+    // interim 텍스트 제거
+    this._removeInterimFromTextarea();
     this.interimText = '';
+    this._finalTextLength = 0;
 
     if (this._restartTimer) {
       clearTimeout(this._restartTimer);
@@ -335,6 +346,45 @@ class STTManager {
     this.textarea.selectionStart = newCursorPos;
     this.textarea.selectionEnd = newCursorPos;
     this.cursorPosition = newCursorPos;
+  }
+
+  // 실시간 interim 텍스트를 textarea에 표시 (회색 스타일)
+  _showInterimInTextarea(interim) {
+    const currentValue = this.textarea.value;
+    const actualCursorPos = this.textarea.selectionStart;
+
+    const before = currentValue.substring(0, actualCursorPos);
+    const after = currentValue.substring(actualCursorPos);
+
+    // interim 텍스트는 회색으로 구분하기 위해 괄호로 표시
+    this.textarea.value = before + ' [' + interim + '] ' + after;
+
+    // 커서는 interim 텍스트 끝으로 이동
+    const newCursorPos = actualCursorPos + interim.length + 4; // ' [' + text + '] '
+    this.textarea.selectionStart = newCursorPos;
+    this.textarea.selectionEnd = newCursorPos;
+  }
+
+  // textarea에서 interim 텍스트 제거
+  _removeInterimFromTextarea() {
+    if (!this.interimText) return;
+
+    const currentValue = this.textarea.value;
+    const interimPattern = ' [' + this.interimText + '] ';
+    
+    // interim 텍스트가 있으면 제거
+    if (currentValue.includes(interimPattern)) {
+      const newValue = currentValue.replace(interimPattern, '');
+      const cursorDiff = currentValue.length - newValue.length;
+      const oldCursor = this.textarea.selectionStart;
+
+      this.textarea.value = newValue;
+      
+      // 커서 위치 조정
+      const newCursor = Math.max(0, oldCursor - cursorDiff);
+      this.textarea.selectionStart = newCursor;
+      this.textarea.selectionEnd = newCursor;
+    }
   }
 }
 
