@@ -196,6 +196,59 @@ app.post('/api/matrix', async (c) => {
     }
 
     const targets = computeTargets(text)
+    
+    // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
+    const USE_MOCK = true; // 테스트 완료 후 false로 변경
+    
+    if (USE_MOCK) {
+      console.log('[MOCK MODE] Using mock data instead of Gemini API');
+      
+      // Mock 데이터: 실제 Gemini 응답과 동일한 구조
+      const mockData = {
+        summary: {
+          simple: text.slice(0, Math.floor(text.length * 0.5)) + '...',
+          detailed: text.slice(0, Math.floor(text.length * 0.6)) + '...',
+          technical: text.slice(0, Math.floor(text.length * 0.7)) + '...'
+        },
+        structure: {
+          mainTopic: '입력된 텍스트의 핵심 주제',
+          subTopics: ['주요 개념 1', '주요 개념 2', '주요 개념 3']
+        },
+        pointMap: [
+          {
+            id: 'node-1',
+            concept: '중심 개념',
+            definition: text.slice(0, 50) + '...',
+            importance: 'high',
+            relatedConcepts: ['관련 개념 A', '관련 개념 B']
+          },
+          {
+            id: 'node-2',
+            concept: '하위 개념 1',
+            definition: '첫 번째 하위 개념에 대한 설명',
+            importance: 'medium',
+            relatedConcepts: ['중심 개념', '하위 개념 2']
+          },
+          {
+            id: 'node-3',
+            concept: '하위 개념 2',
+            definition: '두 번째 하위 개념에 대한 설명',
+            importance: 'medium',
+            relatedConcepts: ['중심 개념', '하위 개념 1']
+          }
+        ]
+      };
+      
+      // 캐시에 저장
+      await setCache(db, cacheKey, effectiveUserId, mockData);
+      
+      return c.json({
+        ok: true,
+        cached: false,
+        mock: true, // Mock 데이터임을 표시
+        data: mockData
+      });
+    }
 
     // 프롬프트: 50/60/70% ±2% 범위 + 문맥 우선
     const SYSTEM_PROMPT = `너는 "학습용 요약 엔진"이다. 아래 원문을 요약하되, "내용 맥락 우선"으로 자연스럽게 끊어서 요약하라.
