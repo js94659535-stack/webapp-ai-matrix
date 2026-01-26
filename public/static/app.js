@@ -12,7 +12,12 @@ let appState = {
   displayMode: 'summary', // summary / structure / mindmap
   expandedNodes: new Set(), // 펼쳐진 마인드맵 노드 ID (아코디언, 사용 안 함)
   selectedMindmapNodeId: null, // SVG 마인드맵 선택 노드
-  _lastSavedQuizSessionKey: null // 퀴즈 세션 중복 저장 방지용
+  _lastSavedQuizSessionKey: null, // 퀴즈 세션 중복 저장 방지용
+  // [PATCH 0] 세션 관련 필드
+  currentSessionId: null,          // 현재 보고 있는 세션ID(상세/복원용)
+  currentSession: null,            // 현재 세션 원본(상세 화면)
+  _lastSavedMatrixKey: null,       // matrix 수동저장 중복 방지
+  _lastSavedManualAt: null         // 마지막 수동 저장 시간(표시용)
 };
 
 // 요청 경쟁 방지용 requestId
@@ -433,8 +438,60 @@ async function loadSessionsAPI() {
   }
 }
 
+// [PATCH 1] 세션 단건 조회 API
+async function loadSessionByIdAPI(sessionId) {
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' }
+    });
+
+    const result = await response.json();
+
+    if (!result.ok) {
+      throw new Error(result.error?.message || '세션 상세 불러오기 실패');
+    }
+
+    // 기대 형태: { ok:true, data:{ session: {...} } } 또는 { ok:true, data:{...session} }
+    const session = result.data?.session || result.data;
+    if (!session || !session.sessionId) throw new Error('세션 데이터 형식이 올바르지 않습니다.');
+
+    return session;
+  } catch (error) {
+    console.error('Session Detail Load Error:', error);
+    throw error;
+  }
+}
+
 function generateSessionId() {
   return 'session-' + Date.now() + '-' + Math.random().toString(36).substring(2, 15);
+}
+
+// [PATCH 2] 세션 저장 페이로드 생성 유틸
+function buildSessionPayload({ includeQuiz = false, score = null, wrongNodeIds = [] } = {}) {
+  if (!appState.matrixData) {
+    throw new Error('분석 결과(matrixData)가 없어 저장할 수 없습니다.');
+  }
+
+  const payload = {
+    sessionId: appState.currentSessionId || generateSessionId(),
+    createdAt: new Date().toISOString(),
+    inputText: appState.inputText || '',
+    matrixData: appState.matrixData,
+    quizResult: includeQuiz
+      ? { score: score ?? 0, wrongNodeIds: Array.isArray(wrongNodeIds) ? wrongNodeIds : [] }
+      : null
+  };
+
+  return payload;
+}
+
+function makeMatrixSaveKey() {
+  // matrix 기준 중복 저장 방지 키(입력+요약/구조/포인트맵 해시 느낌)
+  const textHead = (appState.inputText || '').slice(0, 80);
+  const pmLen = appState.matrixData?.pointMap?.length || 0;
+  const sum = appState.matrixData?.summary ? JSON.stringify(appState.matrixData.summary).slice(0, 120) : '';
+  return `${textHead}__pm:${pmLen}__sum:${sum}`;
 }
 
 // ============================================
@@ -1442,9 +1499,17 @@ const views = {
         navManager.navTo('input');
       });
       
-      // 최근 학습 3개 불러오기 (티켓 5)
+      // [PATCH 4] 최근 학습 정확히 3개만 불러오기
       try {
-        const sessions = await loadSessionsAPI();
+        let sessions = await loadSessionsAPI();
+
+        // 정렬 + 슬라이스 (최신순 3개)
+        sessions = (sessions || []).slice().sort((a, b) => {
+          const ta = new Date(a.createdAt || 0).getTime();
+          const tb = new Date(b.createdAt || 0).getTime();
+          return tb - ta;
+        }).slice(0, 3);
+
         const listContainer = document.getElementById('recent-sessions-list');
         
         if (sessions.length === 0) {
@@ -1466,37 +1531,45 @@ const views = {
             });
             
             const preview = session.inputText.substring(0, 80) + (session.inputText.length > 80 ? '...' : '');
-            const score = session.quizResult.score;
+            const hasQuiz = session.quizResult && typeof session.quizResult.score === 'number';
+            const score = hasQuiz ? session.quizResult.score : null;
             
             return `
               <div class="session-item p-4 border-2 border-gray-300 rounded-lg hover:border-blue-500 hover:bg-blue-50 cursor-pointer transition" data-session-id="${escapeHTML(session.sessionId)}">
                 <div class="flex justify-between items-start mb-2">
                   <span class="text-sm font-semibold text-gray-700">${escapeHTML(dateStr)}</span>
-                  <span class="px-3 py-1 text-xs font-bold rounded ${score >= 80 ? 'bg-green-100 text-green-700' : score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}">
-                    점수: ${score}%
-                  </span>
+                  ${hasQuiz ? `
+                    <span class="px-3 py-1 text-xs font-bold rounded ${score >= 80 ? 'bg-green-100 text-green-700' : score >= 60 ? 'bg-yellow-100 text-yellow-700' : 'bg-red-100 text-red-700'}">
+                      점수: ${score}%
+                    </span>
+                  ` : `
+                    <span class="px-3 py-1 text-xs font-bold rounded bg-gray-100 text-gray-600">
+                      수동 저장
+                    </span>
+                  `}
                 </div>
                 <p class="text-gray-600 text-sm">${escapeHTML(preview)}</p>
               </div>
             `;
           }).join('');
           
-          // 세션 클릭 이벤트
+          // [PATCH 5-C] 세션 클릭 시 sessionDetail로 이동
           document.querySelectorAll('.session-item').forEach(item => {
-            item.addEventListener('click', async () => {
+            item.addEventListener('click', async (e) => {
               const sessionId = item.dataset.sessionId;
-              const session = sessions.find(s => s.sessionId === sessionId);
-              
-              if (session) {
-                // appState에 세션 데이터 복원
-                appState.inputText = session.inputText;
-                appState.matrixData = session.matrixData;
-                appState.quizData = null; // 퀴즈는 재생성해야 함
-                appState.currentQuizIndex = 0;
-                appState.quizAnswers = [];
-                
-                // result 화면으로 이동
-                navManager.navTo('result');
+              if (!sessionId) return;
+
+              e.preventDefault();
+              e.stopPropagation();
+
+              // 상세 불러오기
+              try {
+                const session = await loadSessionByIdAPI(sessionId);
+                appState.currentSessionId = session.sessionId;
+                appState.currentSession = session;
+                navManager.navTo('sessionDetail');
+              } catch (err) {
+                alert(`세션 상세 불러오기 실패: ${err.message}`);
               }
             });
           });
@@ -1757,6 +1830,12 @@ const views = {
           
           <!-- Action Buttons -->
           <div class="p-6 border-t-2 border-gray-200 space-y-3">
+            <!-- [PATCH 3-A] 수동 저장 버튼 + 상태 -->
+            <button id="btn-save-session" class="w-full bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-3 px-6 rounded-lg">
+              <i class="fas fa-save"></i> 지금 저장하기
+            </button>
+            <div id="save-session-status" class="text-xs text-gray-500 text-center min-h-5"></div>
+
             <button id="btn-generate-quiz" class="w-full bg-purple-500 hover:bg-purple-600 text-white font-bold py-4 px-6 rounded-lg text-xl">
               퀴즈 생성하기 <i class="fas fa-question-circle ml-2"></i>
             </button>
@@ -1847,6 +1926,64 @@ const views = {
           delete appState._mindmapViewState;
 
           navManager.navHome();
+        });
+      }
+
+      // [PATCH 3-B] 수동 저장 버튼 이벤트
+      const btnSave = document.getElementById('btn-save-session');
+      const statusEl = document.getElementById('save-session-status');
+
+      if (btnSave) {
+        // 저장 상태 표시 초기화
+        if (statusEl) {
+          if (appState._lastSavedManualAt) {
+            const t = new Date(appState._lastSavedManualAt).toLocaleString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+            statusEl.textContent = `마지막 수동 저장: ${t}`;
+          } else {
+            statusEl.textContent = '';
+          }
+        }
+
+        btnSave.addEventListener('click', async () => {
+          try {
+            if (!appState.matrixData) {
+              alert('저장할 분석 결과가 없습니다. 먼저 AI 분석을 완료하세요.');
+              return;
+            }
+
+            // 중복 저장 방지(수동 저장)
+            const key = makeMatrixSaveKey();
+            if (appState._lastSavedMatrixKey === key) {
+              if (statusEl) statusEl.textContent = '이미 동일한 내용으로 저장되어 있습니다.';
+              return;
+            }
+
+            btnSave.disabled = true;
+            btnSave.innerHTML = '<i class="fas fa-spinner fa-spin mr-2"></i> 저장 중...';
+
+            const payload = buildSessionPayload({ includeQuiz: false });
+
+            // 저장 성공 후 sessionId를 currentSessionId로 고정(이후 덮어쓰기 방식 가능)
+            const saved = await saveSessionAPI(payload);
+
+            appState.currentSessionId = payload.sessionId;
+            appState.currentSession = payload; // 상세 화면에서도 즉시 사용 가능
+            appState._lastSavedMatrixKey = key;
+            appState._lastSavedManualAt = new Date().toISOString();
+
+            if (statusEl) {
+              const t = new Date(appState._lastSavedManualAt).toLocaleString('ko-KR', { hour: '2-digit', minute: '2-digit' });
+              statusEl.textContent = `저장 완료 ✓ (${t})`;
+            }
+
+          } catch (e) {
+            console.error(e);
+            alert(`저장 실패: ${e.message}`);
+            if (statusEl) statusEl.textContent = `저장 실패: ${e.message}`;
+          } finally {
+            btnSave.disabled = false;
+            btnSave.innerHTML = '<i class="fas fa-save"></i> 지금 저장하기';
+          }
         });
       }
     }
@@ -2110,6 +2247,104 @@ const views = {
           navManager.render();
         });
       }
+    }
+  },
+
+  // [PATCH 5] sessionDetail view - 세션 상세 화면
+  sessionDetail: {
+    title: 'Session Detail',
+    render: () => {
+      const s = appState.currentSession;
+      if (!s) {
+        return `
+          <div class="bg-white rounded-lg shadow-lg p-8 max-w-3xl mx-auto text-center">
+            <i class="fas fa-exclamation-triangle text-5xl text-yellow-500 mb-4"></i>
+            <h2 class="text-2xl font-bold text-gray-800 mb-2">세션 데이터가 없습니다</h2>
+            <p class="text-gray-600 mb-6">홈에서 세션을 선택해 주세요.</p>
+            <button id="btn-detail-go-home" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
+              홈으로 <i class="fas fa-home ml-2"></i>
+            </button>
+          </div>
+        `;
+      }
+
+      const date = new Date(s.createdAt || Date.now());
+      const dateStr = date.toLocaleString('ko-KR', {
+        year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit'
+      });
+
+      const preview = (s.inputText || '').slice(0, 500);
+      const hasQuiz = !!s.quizResult && typeof s.quizResult.score === 'number';
+
+      return `
+        <div class="bg-white rounded-lg shadow-lg p-8 max-w-5xl mx-auto">
+          <div class="flex items-start justify-between gap-4">
+            <div>
+              <div class="text-sm text-gray-500">세션ID</div>
+              <div class="text-lg font-bold text-gray-900 break-all">${escapeHTML(s.sessionId)}</div>
+              <div class="mt-2 text-sm text-gray-600">저장 시각: ${escapeHTML(dateStr)}</div>
+            </div>
+            <div class="text-right">
+              ${hasQuiz ? `
+                <div class="text-sm text-gray-500">퀴즈 점수</div>
+                <div class="text-3xl font-extrabold text-indigo-600">${escapeHTML(String(s.quizResult.score))}%</div>
+              ` : `
+                <div class="text-sm text-gray-500">퀴즈</div>
+                <div class="text-sm font-semibold text-gray-600">미포함(수동 저장)</div>
+              `}
+            </div>
+          </div>
+
+          <div class="mt-6 p-4 rounded-xl border border-gray-200 bg-gray-50">
+            <div class="text-sm font-semibold text-gray-800 mb-2">입력 원문(일부)</div>
+            <pre class="whitespace-pre-wrap text-sm text-gray-700 leading-6">${escapeHTML(preview)}${(s.inputText||'').length>500 ? '…' : ''}</pre>
+          </div>
+
+          <div class="mt-6 grid grid-cols-1 md:grid-cols-3 gap-3">
+            <button id="btn-detail-open-result" class="bg-green-500 hover:bg-green-600 text-white font-bold py-3 px-6 rounded-lg">
+              결과 보기(복원) <i class="fas fa-chart-bar ml-2"></i>
+            </button>
+            <button id="btn-detail-open-input" class="bg-blue-500 hover:bg-blue-600 text-white font-bold py-3 px-6 rounded-lg">
+              입력 화면으로 <i class="fas fa-edit ml-2"></i>
+            </button>
+            <button id="btn-detail-go-home2" class="bg-gray-500 hover:bg-gray-600 text-white font-bold py-3 px-6 rounded-lg">
+              홈으로 <i class="fas fa-home ml-2"></i>
+            </button>
+          </div>
+
+          <div class="mt-4 text-xs text-gray-500">
+            ※ '결과 보기(복원)'는 matrixData를 appState에 복원하여 result 화면에서 요약/구조화/마인드맵을 그대로 볼 수 있습니다.
+          </div>
+        </div>
+      `;
+    },
+    init: () => {
+      const goHome = () => navManager.navHome();
+
+      const btnHome = document.getElementById('btn-detail-go-home');
+      if (btnHome) btnHome.addEventListener('click', goHome);
+
+      const btnHome2 = document.getElementById('btn-detail-go-home2');
+      if (btnHome2) btnHome2.addEventListener('click', goHome);
+
+      const btnInput = document.getElementById('btn-detail-open-input');
+      if (btnInput) btnInput.addEventListener('click', () => navManager.navTo('input'));
+
+      const btnOpenResult = document.getElementById('btn-detail-open-result');
+      if (btnOpenResult) btnOpenResult.addEventListener('click', () => {
+        const s = appState.currentSession;
+        if (!s) return;
+
+        // ✅ 필드만 복원(불변조건: appState 재할당 금지)
+        appState.currentSessionId = s.sessionId;
+        appState.inputText = s.inputText || '';
+        appState.matrixData = s.matrixData || null;
+
+        // 결과 뷰 기본 표시 상태는 유지(사용자가 바꿨던 요약수준/모드 유지)
+        // appState.summaryLevel / displayMode는 건드리지 않음
+        navManager.navTo('result');
+      });
     }
   }
 };

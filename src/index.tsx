@@ -498,6 +498,68 @@ app.get('/api/sessions', async (c) => {
 })
 
 // ============================================
+// API Route 5: GET /api/sessions/:id
+// [PATCH BUNDLE] 세션 단건 조회
+// ============================================
+app.get('/api/sessions/:id', async (c) => {
+  try {
+    const db = c.env.DB
+    const sessionId = c.req.param('id')
+
+    if (!sessionId) {
+      return c.json({
+        ok: false,
+        error: {
+          code: 'INVALID_REQUEST',
+          message: 'sessionId 파라미터가 필요합니다'
+        }
+      }, 400)
+    }
+
+    // 세션 조회
+    const result = await db.prepare(
+      'SELECT id, created_at, input_text, matrix_data, quiz_result FROM sessions WHERE id = ?'
+    ).bind(sessionId).all()
+
+    if (result.results.length === 0) {
+      return c.json({
+        ok: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: '해당 세션을 찾을 수 없습니다'
+        }
+      }, 404)
+    }
+
+    const row: any = result.results[0]
+    const session = {
+      sessionId: row.id,
+      createdAt: row.created_at,
+      inputText: row.input_text,
+      matrixData: JSON.parse(row.matrix_data),
+      quizResult: JSON.parse(row.quiz_result)
+    }
+
+    return c.json({
+      ok: true,
+      data: {
+        session
+      }
+    })
+
+  } catch (error) {
+    console.error('Session Detail Load Error:', error)
+    return c.json({
+      ok: false,
+      error: {
+        code: 'INTERNAL_SERVER_ERROR',
+        message: error instanceof Error ? error.message : '알 수 없는 오류'
+      }
+    }, 500)
+  }
+})
+
+// ============================================
 // Main HTML page
 // ============================================
 app.get('/', (c) => {
