@@ -253,7 +253,14 @@ async function generateQuiz(pointMap) {
 - ✅ 퀴즈 채점 시스템 (정답률 % 표시)
 - ✅ 에러 처리 및 사용자 피드백
 
-## Git Commits
+## Git Commits (최근 5개)
+- `1bbe1cb`: **Ticket 7+** - 6개 안정성 수정 (해시 ID, Restart 리셋, 커서 줌, Pan 조건, 리스너 누적)
+- `bbb5d7b`: **Ticket 7+** - Pan/Zoom + 멀티라인 라벨 + 툴팁 + 가상 노드
+- `f27eaed`: Mindmap 렌더링 패턴 수정 (동적 Level 전환)
+- `8bf821b`: Ticket 7 완료 (SVG 인터랙티브 마인드맵)
+- `754bce3`: Ticket 7 - SVG 마인드맵 엔진 (방사형 레이아웃 + 노드/링크)
+
+[전체 히스토리]
 - `f7d3115`: Initial commit (Hono 프로젝트 생성)
 - `344883a`: Phase A (5개 화면 + 내비게이션 + STT)
 - `cc1ed73`: Ticket 2 (Gemini API 프록시 라우트 구현)
@@ -261,6 +268,111 @@ async function generateQuiz(pointMap) {
 - `dcd64e6`: Ticket 3-vanilla (Workers 프록시 API 통합 완료)
 - `63651ae`: Ticket 4 (Result View 안정화 + Sticky Controls + Mindmap Accordion)
 - `bc4401b`: Ticket 5 (학습 기록 저장 D1 - 최소 버전)
+
+## Ticket 7+ 안정성 수정 (1bbe1cb)
+
+### 🎯 목표: 인터랙티브 마인드맵 안정화
+6개 핵심 이슈 해결로 프로덕션 배포 준비 완료
+
+### 🛠️ 수정 내용
+
+#### 1️⃣ 해시 기반 안정적 ID 생성
+**문제**: `Math.random()` 사용으로 페이지 새로고침 시 노드 ID 변경
+```javascript
+// Before
+slugId(prefix, s) → `${prefix}-${base}-${random()}`
+
+// After
+hashStr(s) → deterministic hash
+slugId(prefix, s) → `${prefix}-${base}-${hash}`
+```
+**효과**: 가상 노드 ID 안정화, 세션 복원 시 일관성 보장
+
+#### 2️⃣ Restart 시 appState 올바른 리셋
+**문제**: `appState = {...}` 재할당으로 참조 끊김
+```javascript
+// Before (불변조건 위반)
+appState = { inputText: '', ... }
+
+// After (불변조건 준수)
+appState.inputText = '';
+appState.matrixData = null;
+...
+delete appState._mindmapViewState;
+```
+**효과**: 뷰 상태 유지, 메모리 누수 방지
+
+#### 3️⃣ 커서 중심 줌 (Cursor-anchored Zoom)
+**문제**: 뷰포트 중심으로만 확대/축소되어 원하는 영역 찾기 어려움
+```javascript
+// Before
+viewState.tx = viewState.tx * scaleRatio + ...
+
+// After
+const worldX = (p.x - viewState.tx) / viewState.scale;
+viewState.tx = p.x - worldX * newScale;
+```
+**효과**: 마우스 커서 위치를 중심으로 확대/축소, UX 크게 개선
+
+#### 4️⃣ Pan 조건 개선
+**문제**: 노드 클릭 시 pan이 작동하지 않아 탐색 불편
+```javascript
+// Before
+if (e.target.closest('.mindmap-node-group')) return;
+
+// After
+const nodeGroup = target.closest('.mindmap-node-group');
+if (nodeGroup && (target.tagName === 'circle' || target.tagName === 'text')) {
+  return;
+}
+```
+**효과**: 노드의 hitArea, 배경, 링크에서 pan 가능, 탐색성 향상
+
+#### 5️⃣ Window 이벤트 리스너 누적 방지
+**문제**: `renderMindmapSVG()` 호출 시마다 mousemove/mouseup 리스너 추가로 메모리 누수
+```javascript
+// Before
+window.addEventListener('mousemove', (e) => {...});
+window.addEventListener('mouseup', () => {...});
+
+// After
+if (uiState._mmMove) {
+  window.removeEventListener('mousemove', uiState._mmMove);
+}
+const mmMove = (e) => {...};
+window.addEventListener('mousemove', mmMove);
+uiState._mmMove = mmMove; // 참조 저장
+```
+**효과**: Level 탭 전환 시 메모리 누수 방지, 장시간 사용 안정성 확보
+
+#### 6️⃣ STT 불변조건 재확인
+**현재 상태**: interim 텍스트는 상태 표시만, final만 textarea 삽입
+**제안**: interim을 프리뷰로 표시하되 textarea에는 final만 반영 (현재 방식 유지)
+**결론**: 현재 구현이 불변조건을 충실히 따르고 있으므로 변경 불필요
+
+### ✅ 테스트 시나리오
+1. **안정적 ID**: 새로고침 후 동일 노드 ID 확인
+2. **Restart**: Home → Input → Restart → 모든 상태 초기화 확인
+3. **커서 줌**: 특정 노드 위에서 휠 확대 → 해당 노드 중심으로 확대 확인
+4. **Pan**: 노드 외부/링크/hitArea에서 드래그 → 뷰포트 이동 확인
+5. **메모리**: Level 탭 10회 전환 → 이벤트 리스너 누적 없음 확인
+6. **STT**: 타이핑 중 음성 입력 → 커서 위치 정확히 삽입 확인
+
+### 📊 변경 통계
+- **파일**: `public/static/app.js`
+- **변경량**: 75 insertions(+), 44 deletions(-)
+- **주요 변경 함수**:
+  - `hashStr()` 신규 추가
+  - `slugId()` 해시 기반으로 변경
+  - `btnRestart` 이벤트 핸들러 수정
+  - `renderMindmapSVG()` 내 wheel/pan/window 이벤트 핸들러 개선
+
+### 🔒 불변조건 준수
+- ✅ STTManager: 커서 삽입, 자동 재시작 유지
+- ✅ NavigationManager: History Stack 고정
+- ✅ 5개 View 구조: home/input/processing/result/quiz 유지
+- ✅ API 스키마: /api/matrix, /api/quiz, /api/sessions 변경 없음
+- ✅ XSS 방어: textContent만 사용, innerHTML 금지
 
 ## Ticket 5 구현 내용 (bc4401b)
 
@@ -465,3 +577,60 @@ async function generateQuiz(pointMap) {
 ```bash
 pm2 logs webapp --nostream
 ```
+
+---
+
+## 📊 프로젝트 현황 (2026-01-26)
+
+### ✅ 완료된 티켓
+- **Phase A**: 5개 화면 + 내비게이션 + STT (불변조건 확립)
+- **Ticket 2-3**: Gemini API 프록시 + Workers 통합
+- **Ticket 4**: Result View 안정화 + Sticky Controls
+- **Ticket 5**: D1 세션 저장 (최소 버전)
+- **Ticket 6**: 코드 품질 개선 (XSS, STT, 요약율)
+- **Ticket 7**: SVG 인터랙티브 마인드맵
+- **Ticket 7+**: 안정성 수정 6개 (해시 ID, Restart, 커서 줌, Pan, 리스너 누적)
+
+### 🚀 배포 상태
+- **Sandbox**: https://3000-i7vb42fx1ok0adug52s6k-583b4d74.sandbox.novita.ai
+- **Production**: 배포 대기 (Ticket 8)
+
+### 🎯 다음 단계
+#### Option A: Cloudflare Pages 프로덕션 배포
+1. Cloudflare API 키 설정
+2. D1 프로덕션 데이터베이스 생성
+3. `npx wrangler pages deploy dist --project-name webapp`
+4. 환경변수 설정 (GEMINI_API_KEY)
+5. 커스텀 도메인 연결 (선택사항)
+
+#### Option B: 추가 UX 개선
+1. 북마크 기능 (중요 세션 표시)
+2. SVG 내보내기 (PNG/SVG 다운로드)
+3. 노드 검색 기능
+4. 마인드맵 줌 리셋 버튼
+5. 다크 모드 지원
+
+### 🔒 불변조건 체크리스트
+- [x] STTManager: 커서 삽입, 자동 재시작(200ms), try/catch
+- [x] NavigationManager: History Stack Back/Forward/Home
+- [x] 5개 View 구조: home / input / processing / result / quiz
+- [x] API 스키마: /api/matrix, /api/quiz, /api/sessions 변경 없음
+- [x] XSS 방어: escapeHTML, textContent만 사용, innerHTML 금지
+
+### 📈 기술적 하이라이트
+1. **순수 JavaScript**: 라이브러리 없이 SVG 엔진 구현
+2. **안정적 ID**: 해시 기반 결정적 ID 생성
+3. **메모리 관리**: 이벤트 리스너 누적 방지
+4. **UX 최적화**: 커서 중심 줌, Pan 조건 개선
+5. **보안**: XSS 방어, API 키 프록시
+
+### 🎓 학습 도구 철학
+> "AI 품질은 데스크가 아니라 실제 사용에서 판단된다"
+
+현재 구현된 Learn Matrix는 완전한 학습 플로우를 제공하며, 음성/텍스트 혼합 입력부터 AI 분석, 인터랙티브 시각화, 퀴즈 생성까지 모든 단계가 안정적으로 작동합니다.
+
+---
+
+**Last Updated**: 2026-01-26  
+**Version**: Ticket 7+ (안정성 수정 완료)  
+**Commit**: 1bbe1cb
