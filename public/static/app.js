@@ -1,4 +1,9 @@
 // ============================================
+// [DEBUG] app.js 로드 확인
+// ============================================
+console.log('[APP] ✅ app.js loaded at', new Date().toISOString());
+
+// ============================================
 // Global State
 // ============================================
 let appState = {
@@ -3106,13 +3111,17 @@ window.navManager = navManager;
 let __BOOTSTRAPPED__ = false;
 
 function bootstrapApp() {
-  console.log('[BOOT] Starting app bootstrap...');
+  console.log('[BOOT] ✅ Starting app bootstrap...');
+  console.log('[BOOT] Timestamp:', new Date().toISOString());
+  
+  try {
 
   // ✅ 필수 DOM 체크
+  console.log('[BOOT] Step 1: DOM 체크 시작');
   const requiredIds = ['view-container', 'nav-title', 'nav-back', 'nav-forward', 'nav-home'];
   const missing = requiredIds.filter(id => !document.getElementById(id));
   if (missing.length) {
-    console.error('[BOOT] Missing required DOM ids:', missing);
+    console.error('[BOOT] ❌ Missing required DOM ids:', missing);
     alert(
       '필수 UI 요소가 누락되어 화면 전환이 작동하지 않습니다.\n' +
       `누락된 id: ${missing.join(', ')}\n\n` +
@@ -3120,39 +3129,75 @@ function bootstrapApp() {
     );
     return;
   }
+  console.log('[BOOT] ✅ DOM 체크 완료 - 모든 필수 요소 존재');
 
   // 1) views 전부 등록
-  Object.keys(views).forEach(k => navManager.registerView(k, views[k]));
+  console.log('[BOOT] Step 2: Views 등록 시작');
+  Object.keys(views).forEach(k => {
+    console.log(`[BOOT]   - Registering view: ${k}`);
+    navManager.registerView(k, views[k]);
+  });
+  console.log('[BOOT] ✅ Views 등록 완료:', Object.keys(views).length, 'views');
 
   // 2) 상단 네비 버튼 연결
+  console.log('[BOOT] Step 3: 네비게이션 버튼 바인딩');
   const nb = document.getElementById('nav-back');
   const nf = document.getElementById('nav-forward');
   const nh = document.getElementById('nav-home');
 
-  if (nb) nb.addEventListener('click', () => navManager.navBack());
-  if (nf) nf.addEventListener('click', () => navManager.navForward());
-  if (nh) nh.addEventListener('click', () => navManager.navHome());
+  if (nb) {
+    nb.addEventListener('click', () => navManager.navBack());
+    console.log('[BOOT]   ✅ nav-back 버튼 바인딩');
+  }
+  if (nf) {
+    nf.addEventListener('click', () => navManager.navForward());
+    console.log('[BOOT]   ✅ nav-forward 버튼 바인딩');
+  }
+  if (nh) {
+    nh.addEventListener('click', () => navManager.navHome());
+    console.log('[BOOT]   ✅ nav-home 버튼 바인딩');
+  }
 
   // 3) 불변 Result Controls 초기화
+  console.log('[BOOT] Step 4: FixedResultControls 초기화');
   FixedResultControls.initOnce();
+  console.log('[BOOT] ✅ FixedResultControls 초기화 완료');
 
   // 4) 최초 렌더 (홈 화면)
+  console.log('[BOOT] Step 5: 초기 렌더링 시작');
   navManager.render();
+  console.log('[BOOT] ✅ 초기 렌더링 완료');
 
-  console.log('[BOOT] App initialized. Views:', Object.keys(views));
+  console.log('[BOOT] 🎉 App initialized successfully!');
+  console.log('[BOOT] Views:', Object.keys(views));
   console.log('[BOOT] Current view:', navManager.getCurrentView());
   console.log('Workers Proxy API integrated: /api/matrix, /api/quiz, /api/sessions');
   console.log('Result View: summaryLevel + displayMode controls ready');
   console.log('SVG Mindmap Engine: Ticket 7 integrated');
+  
+  } catch (error) {
+    console.error('[BOOT] ❌ Error during bootstrap:', error);
+    console.error('[BOOT] Error stack:', error.stack);
+    throw error; // Re-throw to be caught by DOMContentLoaded handler
+  }
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  if (__BOOTSTRAPPED__) return;
+  console.log('[DOM] ✅ DOMContentLoaded event fired');
+  
+  if (__BOOTSTRAPPED__) {
+    console.log('[DOM] ⚠️ Already bootstrapped, skipping');
+    return;
+  }
+  
   __BOOTSTRAPPED__ = true;
+  console.log('[DOM] Starting bootstrap...');
+  
   try {
     bootstrapApp();
   } catch (e) {
-    console.error('[BOOT] bootstrap failed:', e);
-    alert('앱 초기화에 실패했습니다. 콘솔을 확인하세요.');
+    console.error('[BOOT] ❌ Bootstrap failed:', e);
+    console.error('[BOOT] Error stack:', e.stack);
+    alert('앱 초기화에 실패했습니다.\n\n에러: ' + e.message + '\n\n콘솔(F12)을 확인하세요.');
   }
 });
