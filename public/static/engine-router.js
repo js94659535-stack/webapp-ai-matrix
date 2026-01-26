@@ -65,7 +65,12 @@
         userId: options.userId
       });
 
-      return window.callEngineAPI(req.kind, req.text, options);
+      // ✅ mode, viewType, options를 명시적으로 분리하여 전달
+      return window.callEngineAPI(req.kind, req.text, {
+        mode: req.mode || options.mode,
+        viewType: req.viewType || options.viewType,
+        userId: options.userId
+      });
     }
 
     // ✅ mode는 서버가 "항상 3레벨 생성"이면 사실상 렌더 선택용.
