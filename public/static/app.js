@@ -166,6 +166,9 @@ class STTManager {
     this._restartTimer = null;
     this._lastStartAt = 0;
     this._finalTextLength = 0; // 확정된 텍스트 길이 추적
+    this._permissionGranted = false; // 권한 캐싱
+    this._finalResultCache = new Set(); // 중복 방지
+    this._isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
   }
 
   _setStatus(msg, isError = false) {
@@ -216,33 +219,54 @@ class STTManager {
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const transcript = event.results[i][0].transcript || '';
-          if (event.results[i].isFinal) final += transcript;
-          else interim += transcript;
+          if (event.results[i].isFinal) {
+            final += transcript;
+          } else {
+            interim += transcript;
+          }
         }
 
-        // ✅ interim은 textarea에 넣지 말고 상태로만 표시
+        // ✅ interim은 상태로만 표시 (textarea 건드리지 않음)
         if (interim) {
           this._setStatus(`🎤 인식 중: ${interim}`);
         }
 
-        // ✅ final만 textarea에 삽입 (유실/충돌 방지)
+        // ✅ final만 textarea에 삽입 (중복 방지)
         if (final) {
-          this.insertText(final);
-          this._setStatus('🎤 인식 중...');
+          const trimmedFinal = final.trim();
+          if (trimmedFinal && !this._finalResultCache.has(trimmedFinal)) {
+            this._finalResultCache.add(trimmedFinal);
+            this.insertText(final);
+            this._setStatus('🎤 인식 중...');
+            console.log('[STT] Final inserted:', trimmedFinal.substring(0, 20) + '...');
+          }
         }
       };
 
       this.recognition.onerror = (event) => {
-        console.error('Speech recognition error:', event.error);
+        console.error('[STT] Error:', event.error);
 
-        // ✅ 가장 흔한 실패: 권한/차단/오디오 캡처 불가
+        // ✅ 모바일: 권한 거부 시 재시작 방지
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          this._setStatus('🚫 마이크 권한이 차단되었습니다. (1) 주소창 🔒에서 마이크 허용 (2) OS 마이크 허용 (3) 샌드박스/iframe이면 상위 권한 필요', true);
+          this._setStatus('🚫 마이크 권한이 거부되었습니다. 브라우저 설정에서 마이크를 허용해주세요.', true);
           this.isRecording = false;
+          this._permissionGranted = false;
+          // 재시작 타이머 제거
+          if (this._restartTimer) {
+            clearTimeout(this._restartTimer);
+            this._restartTimer = null;
+          }
           return;
         }
+        
         if (event.error === 'audio-capture') {
-          this._setStatus('⚠️ 마이크 장치를 찾을 수 없습니다. Windows 입력 장치/브라우저 입력 장치를 확인하세요.', true);
+          this._setStatus('⚠️ 마이크를 사용할 수 없습니다. 다른 앱이 사용 중인지 확인하세요.', true);
+          return;
+        }
+
+        // ✅ 모바일: no-speech 에러 무시 (흔한 현상)
+        if (event.error === 'no-speech') {
+          console.log('[STT] No speech detected, continuing...');
           return;
         }
 
@@ -250,21 +274,32 @@ class STTManager {
       };
 
       this.recognition.onend = () => {
+        console.log('[STT] Recognition ended, isRecording:', this.isRecording);
+        
         // ✅ stop()으로 껐으면 재시작 금지
-        if (!this.isRecording) return;
+        if (!this.isRecording) {
+          console.log('[STT] Stop called, not restarting');
+          return;
+        }
+
+        // ✅ 모바일: 재시작 딜레이를 더 길게 (중복 방지)
+        const restartDelay = this._isMobile ? 500 : 250;
 
         // ✅ 탭 비활성/포커스 없으면 재시작 지연
         if (document.hidden || !document.hasFocus()) {
           this._restartTimer = setTimeout(() => {
             if (this.isRecording && !document.hidden) this._safeStart();
-          }, 800);
+          }, this._isMobile ? 1000 : 800);
           return;
         }
 
         // ✅ 자동 재시작(충돌 방지)
         this._restartTimer = setTimeout(() => {
-          if (this.isRecording) this._safeStart();
-        }, 250);
+          if (this.isRecording) {
+            console.log('[STT] Auto-restarting...');
+            this._safeStart();
+          }
+        }, restartDelay);
       };
 
       return true;
@@ -291,14 +326,32 @@ class STTManager {
     }
   }
 
-  start() {
+  async start() {
     if (!this.recognition || this.isRecording) return;
+
+    console.log('[STT] Start requested, isMobile:', this._isMobile);
+
+    // ✅ 모바일: 권한 사전 체크 (반복 요청 방지)
+    if (this._isMobile && !this._permissionGranted) {
+      try {
+        console.log('[STT] Requesting microphone permission...');
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach(track => track.stop()); // 즉시 해제
+        this._permissionGranted = true;
+        console.log('[STT] Permission granted');
+      } catch (err) {
+        console.error('[STT] Permission denied:', err);
+        this._setStatus('🚫 마이크 권한이 필요합니다. 브라우저 설정에서 허용해주세요.', true);
+        return;
+      }
+    }
 
     // 현재 커서 위치 저장
     this.cursorPosition = this.textarea.selectionStart;
     this.isRecording = true;
     this.interimText = '';
-    this._finalTextLength = 0; // 확정된 텍스트 길이 초기화
+    this._finalTextLength = 0;
+    this._finalResultCache.clear(); // 중복 캐시 초기화
 
     this._setStatus('🎤 인식 준비 중...');
     this._safeStart();
@@ -307,6 +360,7 @@ class STTManager {
   stop() {
     if (!this.recognition || !this.isRecording) return;
 
+    console.log('[STT] Stop requested');
     this.isRecording = false;
 
     if (this._restartTimer) {
@@ -317,9 +371,10 @@ class STTManager {
     try {
       this.recognition.stop();
     } catch (e) {
-      console.error('Failed to stop STT:', e);
+      console.error('[STT] Failed to stop:', e);
     }
 
+    // ✅ 중복 캐시 유지 (다음 녹음에서도 중복 방지)
     this._setStatus('');
   }
 
