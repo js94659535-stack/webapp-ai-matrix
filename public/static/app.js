@@ -2358,49 +2358,14 @@ const views = {
       const structure = data.structure || {};
       const pointMap = data.pointMap || [];
       
-      // displayMode별 컨텐츠 렌더링
+      // ✅ PATCH B: 단일 렌더링 함수 사용 (간단/표준/상세 중복 표시 제거)
       let contentHTML = '';
       
-      if (appState.displayMode === 'summary') {
-        const level = appState.summaryLevel;
-
-        const briefText = pickSummaryText(summary, 'brief');
-        const standardText = pickSummaryText(summary, 'standard');
-        const detailText = pickSummaryText(summary, 'detail');
-
-        contentHTML = `
-          <div class="space-y-4">
-            <div class="p-4 bg-green-50 border-l-4 border-green-500 rounded">
-              <h4 class="font-bold text-green-800 mb-2">간단 요약</h4>
-              <p class="text-gray-700">${escapeHTML(briefText) || '데이터 없음'}</p>
-            </div>
-
-            ${(level === 'standard' || level === 'detail') ? `
-              <div class="p-4 bg-blue-50 border-l-4 border-blue-500 rounded">
-                <h4 class="font-bold text-blue-800 mb-2">표준 요약</h4>
-                <p class="text-gray-700">${escapeHTML(standardText) || '데이터 없음'}</p>
-              </div>
-            ` : ''}
-
-            ${(level === 'detail') ? `
-              <div class="p-4 bg-purple-50 border-l-4 border-purple-500 rounded">
-                <h4 class="font-bold text-purple-800 mb-2">상세 요약</h4>
-                <p class="text-gray-700">${escapeHTML(detailText) || '데이터 없음'}</p>
-              </div>
-            ` : ''}
-          </div>
-        `;
-
-        if (!briefText && !standardText && !detailText) {
-          contentHTML = '<p class="text-gray-500 text-center py-8">요약 데이터가 없습니다. (API 응답 키 확인 필요)</p>';
-        }
-      } else if (appState.displayMode === 'structure') {
-        // "참고서식 구조화"는 pointMap 기반으로 렌더링
-        const pm = (data && data.pointMap) ? data.pointMap : [];
-        contentHTML = renderStructureStudyGuide(pm, appState.summaryLevel);
-      } else if (appState.displayMode === 'mindmap') {
-        // 마인드맵 모드 (SVG 인터랙티브 그래프) - mount point만 생성
-        contentHTML = '<div id="mindmap-svg-mount" class="w-full"></div>';
+      if (typeof window.__renderResultContent === 'function') {
+        contentHTML = window.__renderResultContent(data);
+      } else {
+        // Fallback: 패치 로드 전
+        contentHTML = '<div class="text-gray-500 text-center py-8">렌더링 패치를 로딩 중입니다...</div>';
       }
       
       return `

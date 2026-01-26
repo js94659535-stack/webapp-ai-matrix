@@ -247,6 +247,61 @@ app.post('/api/matrix', async (c) => {
 
     const targets = computeTargets(text)
     
+    /* ============================
+       PATCH A: /api/matrix 출력 스키마 강제 (summary + structure + mindmap)
+       - 프론트가 "없는 데이터"를 렌더하려다 실패하는 원인을 원천 차단
+       - 반드시 JSON only, 아래 스키마로만 응답하게 강제
+       ============================ */
+    const MATRIX_JSON_SCHEMA_PROMPT = `당신은 학습 엔진입니다. 아래 "입력 텍스트"를 기반으로 반드시 JSON만 출력하세요.
+절대 마크다운/설명/코드블록/주석을 출력하지 마세요. JSON 이외의 문자가 있으면 실패입니다.
+
+[출력 JSON 스키마 - 반드시 준수]
+{
+  "summary": {
+    "simple": "간단 요약(핵심만, 짧게)",
+    "detailed": "표준 요약(핵심+맥락, 중간 길이)",
+    "technical": "상세 요약(개념/논리/근거 포함, 가장 자세히)"
+  },
+  "structure": {
+    "title": "한 줄 제목",
+    "bullets": ["핵심 포인트 5~12개 불릿"],
+    "terms": [
+      { "term": "용어", "definition": "정의", "example": "예시(있으면)" }
+    ]
+  },
+  "mindmap": {
+    "root": "핵심 개념(짧게)",
+    "nodes": [
+      { "id": "n1", "label": "개념", "group": "A|B|C" }
+    ],
+    "edges": [
+      { "from": "root", "to": "n1", "label": "관계(선택)" }
+    ]
+  },
+  "pointMap": [
+    {
+      "id": "node-1",
+      "concept": "중심 개념",
+      "definition": "정의",
+      "importance": "high|medium|low",
+      "relatedConcepts": ["연결 개념들"]
+    }
+  ]
+}
+
+[작성 규칙]
+- 모든 필드는 반드시 존재해야 합니다(빈 문자열/빈 배열이라도).
+- summary.simple/detailed/technical 은 서로 다른 깊이로 작성하세요.
+- structure.bullets는 문장형이 아니라 "핵심 요약 불릿"으로.
+- structure.terms는 입력에서 중요한 용어 5~15개.
+- mindmap.nodes는 8~20개, edges는 root에서 뻗는 형태가 기본(필요시 2단계).
+- pointMap은 학습용 개념 맵 (mindmap과 유사하지만 importance 필드 포함).
+- 길이: simple < detailed < technical.
+
+[입력 텍스트]
+${text}
+`;
+    
     // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
     // 런타임 환경변수로 제어: USE_MOCK=true/false
     if (isMockEnabled(c)) {
@@ -347,7 +402,7 @@ JSON 스키마:
           {
             parts: [
               {
-                text: SYSTEM_PROMPT
+                text: MATRIX_JSON_SCHEMA_PROMPT
               }
             ]
           }
@@ -823,6 +878,7 @@ app.get('/', (c) => {
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
         <script src="/static/result-controls-delegate.js"></script>
+        <script src="/static/result-render-fix.js"></script>
     </body>
     </html>
   `)
