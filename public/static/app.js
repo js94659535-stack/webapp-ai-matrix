@@ -1113,6 +1113,203 @@ function renderMindmapSVG(mountEl, graph, uiState) {
 }
 
 // ============================================
+// Structure 탭: 참고서식 요약정리 + 용어정리 강화
+// ============================================
+
+// brief/standard/detail 필터 규칙(마인드맵과 동일 컨셉)
+function allowByLevel(node, level, centralNode) {
+  if (!node) return false;
+  if (centralNode && node.id === centralNode.id) return true;
+  const imp = String(node.importance || 'low').toLowerCase();
+  if (level === 'brief') return imp === 'high';
+  if (level === 'standard') return imp === 'high' || imp === 'medium';
+  return true; // detail
+}
+
+// pointMap에서 중앙 노드 선택: high 우선, 없으면 첫 번째
+function pickCentral(pointMap) {
+  const arr = Array.isArray(pointMap) ? pointMap : [];
+  return arr.find(p => String(p?.importance).toLowerCase() === 'high') || arr[0] || null;
+}
+
+// 관련 개념 찾기: concept명으로 실제 node 찾기
+function buildConceptIndex(pointMap) {
+  const idx = new Map();
+  const arr = Array.isArray(pointMap) ? pointMap : [];
+  for (const p of arr) {
+    const c = safeText(p?.concept);
+    if (c) idx.set(c, p);
+  }
+  return idx;
+}
+
+// detail에서만: relatedConcept가 없는 경우 "가상 용어" 만들기 (회색)
+function getRelatedNodesOrVirtual(node, conceptIndex, level) {
+  const rc = Array.isArray(node?.relatedConcepts) ? node.relatedConcepts : [];
+  const out = [];
+
+  for (const raw of rc) {
+    const concept = safeText(raw);
+    if (!concept) continue;
+
+    const real = conceptIndex.get(concept);
+    if (real) {
+      out.push({
+        type: 'real',
+        id: safeText(real.id || ''),
+        concept: safeText(real.concept),
+        definition: safeText(real.definition),
+        importance: String(real.importance || 'low').toLowerCase(),
+      });
+    } else if (level === 'detail') {
+      out.push({
+        type: 'virtual',
+        id: `virtual-${concept.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')}`,
+        concept,
+        definition: '', // 없으면 비움
+        importance: 'low',
+      });
+    }
+  }
+  return out;
+}
+
+// '참고서식 구조화' HTML 생성
+function renderStructureStudyGuide(pointMap, level) {
+  const arr = Array.isArray(pointMap) ? pointMap : [];
+  if (!arr.length) {
+    return '<p class="text-gray-500 text-center py-8">구조화할 데이터가 없습니다.</p>';
+  }
+
+  const central = pickCentral(arr);
+  const conceptIndex = buildConceptIndex(arr);
+
+  // 1) 레벨 필터로 용어 후보 추리기
+  const filtered = arr
+    .filter(n => allowByLevel(n, level, central))
+    .map(n => ({
+      type: 'real',
+      id: safeText(n.id || ''),
+      concept: safeText(n.concept),
+      definition: safeText(n.definition),
+      importance: String(n.importance || 'low').toLowerCase(),
+      relatedConcepts: Array.isArray(n.relatedConcepts) ? n.relatedConcepts.map(safeText) : []
+    }))
+    .filter(n => n.concept); // concept 없는 건 제거
+
+  // 2) 중앙을 맨 위로 고정, 나머지는 중요도/길이 기준 정렬
+  function impScore(imp) {
+    if (imp === 'high') return 3;
+    if (imp === 'medium') return 2;
+    return 1;
+  }
+
+  const centralId = safeText(central?.id || '');
+  const terms = filtered
+    .sort((a, b) => {
+      // 중앙 최우선
+      if (a.id === centralId) return -1;
+      if (b.id === centralId) return 1;
+      // 중요도 높은 순
+      const d = impScore(b.importance) - impScore(a.importance);
+      if (d !== 0) return d;
+      // 개념 길이 짧은 순
+      return (a.concept.length || 0) - (b.concept.length || 0);
+    });
+
+  // 3) HTML 렌더링
+  const mainTitle = central?.concept ? safeText(central.concept) : '핵심 주제';
+
+  const headerHTML = `
+    <div class="p-4 rounded-xl border border-indigo-200 bg-indigo-50">
+      <div class="text-sm font-semibold text-indigo-900">핵심 주제</div>
+      <div class="mt-1 text-base text-gray-800 font-bold">${escapeHTML(mainTitle)}</div>
+      <div class="mt-1 text-xs text-gray-600">
+        구조화 방식: 용어 정리(용어: 정의) 중심 · 레벨: ${escapeHTML(level)}
+      </div>
+    </div>
+  `;
+
+  // 용어 항목 카드
+  const itemsHTML = terms.map((t, idx) => {
+    const def = t.definition || '정의 정보가 없습니다.';
+    const badge =
+      t.importance === 'high' ? 'bg-red-100 text-red-700' :
+      t.importance === 'medium' ? 'bg-yellow-100 text-yellow-700' :
+      'bg-gray-100 text-gray-700';
+
+    // detail에서만 하위(관련 용어) 표시 + 가상 용어 포함
+    let childrenHTML = '';
+    if (level === 'detail') {
+      const children = getRelatedNodesOrVirtual(t, conceptIndex, level);
+
+      if (children.length) {
+        childrenHTML = `
+          <div class="mt-3 pl-4 border-l-2 border-gray-200">
+            <div class="text-xs font-semibold text-gray-700 mb-2">관련 용어</div>
+            <ul class="space-y-2">
+              ${children.slice(0, 10).map(ch => {
+                const isVirtual = ch.type === 'virtual';
+                const chClass = isVirtual ? 'text-gray-500' : 'text-gray-700';
+                const dotClass = isVirtual ? 'bg-gray-300' : 'bg-indigo-400';
+                const chDef = ch.definition ? ch.definition : (isVirtual ? '정의 정보 없음(가상 용어)' : '정의 정보 없음');
+
+                return `
+                  <li class="flex gap-2 ${chClass}">
+                    <span class="mt-2 w-2 h-2 rounded-full ${dotClass} shrink-0"></span>
+                    <div class="min-w-0">
+                      <div class="text-sm font-semibold">${escapeHTML(ch.concept)}</div>
+                      <div class="text-xs opacity-90">${escapeHTML(chDef)}</div>
+                    </div>
+                  </li>
+                `;
+              }).join('')}
+            </ul>
+          </div>
+        `;
+      } else {
+        childrenHTML = `
+          <div class="mt-3 pl-4 border-l-2 border-gray-200">
+            <div class="text-xs text-gray-500">관련 용어: 없음</div>
+          </div>
+        `;
+      }
+    }
+
+    return `
+      <div class="p-4 rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <div class="text-xs text-gray-500 mb-1">용어 ${idx + 1}</div>
+            <div class="text-lg font-bold text-gray-900">${escapeHTML(t.concept)}</div>
+          </div>
+          <span class="px-2 py-1 text-xs font-bold rounded ${badge}">
+            ${escapeHTML(t.importance)}
+          </span>
+        </div>
+
+        <div class="mt-2 text-sm text-gray-800 leading-6">
+          <span class="font-semibold text-gray-700">정의:</span>
+          <span class="ml-1">${escapeHTML(def)}</span>
+        </div>
+
+        ${childrenHTML}
+      </div>
+    `;
+  }).join('');
+
+  // 최종 래핑(참고서 "요약 정리" 느낌)
+  return `
+    <div class="space-y-4">
+      ${headerHTML}
+      <div class="grid grid-cols-1 gap-3">
+        ${itemsHTML}
+      </div>
+    </div>
+  `;
+}
+
+// ============================================
 // Views Definition
 // ============================================
 const views = {
@@ -1444,28 +1641,9 @@ const views = {
           contentHTML = '<p class="text-gray-500 text-center py-8">요약 데이터가 없습니다.</p>';
         }
       } else if (appState.displayMode === 'structure') {
-        // 구조 모드
-        if (!structure.mainTopic && (!structure.subTopics || structure.subTopics.length === 0)) {
-          contentHTML = '<p class="text-gray-500 text-center py-8">구조 데이터가 없습니다.</p>';
-        } else {
-          contentHTML = `
-            <div class="p-6 bg-indigo-50 rounded-lg">
-              <div class="mb-4">
-                <span class="font-bold text-indigo-900">주제:</span>
-                <span class="text-gray-700 ml-2">${escapeHTML(structure.mainTopic) || '주제 없음'}</span>
-              </div>
-              
-              <div>
-                <span class="font-bold text-indigo-900">하위 주제:</span>
-                <ul class="list-disc list-inside ml-4 mt-2 space-y-1">
-                  ${structure.subTopics && structure.subTopics.length > 0 
-                    ? structure.subTopics.map(topic => `<li class="text-gray-700">${escapeHTML(topic)}</li>`).join('') 
-                    : '<li class="text-gray-500">하위 주제 없음</li>'}
-                </ul>
-              </div>
-            </div>
-          `;
-        }
+        // "참고서식 구조화"는 pointMap 기반으로 렌더링
+        const pm = (data && data.pointMap) ? data.pointMap : [];
+        contentHTML = renderStructureStudyGuide(pm, appState.summaryLevel);
       } else if (appState.displayMode === 'mindmap') {
         // 마인드맵 모드 (SVG 인터랙티브 그래프) - mount point만 생성
         contentHTML = '<div id="mindmap-svg-mount" class="w-full"></div>';
