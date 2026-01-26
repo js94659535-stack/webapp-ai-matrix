@@ -667,13 +667,6 @@ async function callMatrixAPI(text, retryCount = 0) {
     throw error;
   }
 }
-      throw new Error('네트워크 오류\nCORS 정책 또는 서버 연결 문제일 수 있습니다.\n브라우저 개발자 도구 > Network 탭을 확인하세요.');
-    }
-    
-    console.error('[Matrix API Error]:', error);
-    throw error;
-  }
-}
 
 async function callQuizAPI(pointMap) {
   try {
