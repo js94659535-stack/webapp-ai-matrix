@@ -2066,17 +2066,46 @@ const views = {
       btnAnalyze.addEventListener('click', () => {
         console.log('[INPUT VIEW] Analyze button clicked');
         
-        // ✅ PATCH: STT + 타이핑 입력 강제 동기화
+        // ✅ PATCH: 텍스트 스냅샷 고정
         const text = textarea.value.trim();
-        appState.inputText = text; // 즉시 동기화
+        appState.inputText = text;
         
         console.log('[INPUT VIEW] Text length:', text.length);
-        console.log('[INPUT VIEW] appState.inputText synced:', appState.inputText.length);
         
         if (!text) {
-          alert('텍스트를 입력해주세요!');
+          alert('텍스트를 입력하거나 음성 녹음을 완료해주세요.');
           return;
         }
+        
+        // ② processing 락 ON + 스냅샷 저장
+        window.__MS_ANALYZE_GUARD = window.__MS_ANALYZE_GUARD || {
+          processing: false,
+          startedAt: 0,
+          textSnapshot: '',
+          timeoutMs: 25000,
+          timer: null
+        };
+        
+        window.__MS_ANALYZE_GUARD.processing = true;
+        window.__MS_ANALYZE_GUARD.startedAt = Date.now();
+        window.__MS_ANALYZE_GUARD.textSnapshot = text;
+        
+        // ③ 타임아웃 타이머 (25초)
+        if (window.__MS_ANALYZE_GUARD.timer) clearTimeout(window.__MS_ANALYZE_GUARD.timer);
+        window.__MS_ANALYZE_GUARD.timer = setTimeout(() => {
+          // 아직 결과가 없고 processing이면 타임아웃 처리
+          if (window.__MS_ANALYZE_GUARD.processing && !appState.matrixData) {
+            console.error('[MATRIX_TIMEOUT] No response within 25s');
+            appState.lastError = {
+              code: 'MATRIX_TIMEOUT',
+              message: '분석 응답이 지연되고 있습니다...'
+            };
+            // processing 락 해제 + input 복귀
+            window.__MS_ANALYZE_GUARD.processing = false;
+            navManager.navTo('input');
+            setTimeout(() => alert('분석 응답이 지연되고 있습니다. 잠시 후 다시 시도해주세요.'), 50);
+          }
+        }, window.__MS_ANALYZE_GUARD.timeoutMs);
         
         console.log('[INPUT VIEW] Navigating to processing...');
         navManager.navTo('processing');
@@ -2112,27 +2141,26 @@ const views = {
       progressBar.style.width = '30%';
       
       try {
-        // ✅ PATCH: callMatrixAPI 타임아웃 + null 방지 + 에러 표면화
-        const withTimeout = (p, ms = 25000) => {
-          let t;
-          const timeout = new Promise((_, rej) => {
-            t = setTimeout(() => rej(new Error('MATRIX_TIMEOUT')), ms);
-          });
-          return Promise.race([p, timeout]).finally(() => clearTimeout(t));
-        };
+        // ✅ PATCH: 스냅샷 텍스트 사용
+        const sourceText = (window.__MS_ANALYZE_GUARD && window.__MS_ANALYZE_GUARD.textSnapshot)
+          ? window.__MS_ANALYZE_GUARD.textSnapshot
+          : appState.inputText;
+        
+        if (!sourceText || !sourceText.trim()) {
+          console.error('[MATRIX_NULL] sourceText empty at processing');
+          window.__MS_ANALYZE_GUARD.processing = false;
+          if (window.__MS_ANALYZE_GUARD.timer) clearTimeout(window.__MS_ANALYZE_GUARD.timer);
+          alert('텍스트가 비어있습니다. 다시 입력 후 분석해주세요.');
+          navManager.navTo('input');
+          return;
+        }
+        
+        console.log('[Processing] Using sourceText length:', sourceText.length);
         
         statusText.textContent = 'Gemini AI가 분석 중입니다... (최대 25초)';
         
-        // ✅ PATCH: 입력 텍스트 유효성 검증
-        if (!appState.inputText || !appState.inputText.trim()) {
-          console.error('[Processing] ❌ appState.inputText is empty!');
-          throw new Error('입력 텍스트가 비어있습니다. 먼저 학습 자료를 입력하세요.');
-        }
-        
-        console.log('[Processing] ✅ Input text length:', appState.inputText.length);
-        
-        // POST /api/matrix 호출 (타임아웃 25초)
-        const matrixData = await withTimeout(callMatrixAPI(appState.inputText), 25000);
+        // POST /api/matrix 호출
+        const matrixData = await callMatrixAPI(sourceText);
         
         if (!matrixData) {
           throw new Error('MATRIX_NULL');
@@ -2152,6 +2180,10 @@ const views = {
         
         // 전역 상태에 저장
         appState.matrixData = matrixData;
+        
+        // ✅ PATCH: processing 락 OFF + 타이머 해제
+        window.__MS_ANALYZE_GUARD.processing = false;
+        if (window.__MS_ANALYZE_GUARD.timer) clearTimeout(window.__MS_ANALYZE_GUARD.timer);
         
         // ✅ PATCH B: 분석 성공 시 입력창 자동 정리
         if (matrixData) {
@@ -2181,6 +2213,15 @@ const views = {
         }, 500);
         
       } catch (error) {
+        // ✅ PATCH: processing 락 OFF + 타이머 해제
+        window.__MS_ANALYZE_GUARD.processing = false;
+        if (window.__MS_ANALYZE_GUARD.timer) clearTimeout(window.__MS_ANALYZE_GUARD.timer);
+        appState.lastError = {
+          code: (error && error.code) ? error.code : (error && error.message) ? error.message : 'MATRIX_ERROR',
+          message: (error && error.message) ? error.message : '분석 중 오류가 발생했습니다.'
+        };
+        console.error('[Processing] Error -> lastError set:', appState.lastError);
+        
         // Abort 에러는 조용히 처리
         if (error.message === 'ABORTED') {
           console.log('[Processing] Request aborted');
@@ -2269,62 +2310,46 @@ const views = {
     render: () => {
       const data = appState.matrixData;
       
-      // ✅ PATCH A: 데이터 방어 - matrixData null 시 STT 텍스트 존재 여부 확인
+      // ✅ PATCH A: 데이터 방어 - matrixData null 시 에러 UI 우선 표시
       if (!data) {
-        // STT 텍스트가 있으면 에러 메시지 차단 (분석 진행 중일 가능성)
-        // ✅ PATCH: result에서 무한 "분석 준비 중" 금지 → 재시도/입력으로 버튼 제공
-        if (appState.inputText && appState.inputText.trim()) {
+        // 1) 타임아웃/에러 UI
+        if (appState.lastError && appState.lastError.code) {
+          const msg = appState.lastError.message || '분석이 지연되고 있습니다.';
           return `
             <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
-              <i class="fas fa-clock text-6xl text-blue-500 mb-4"></i>
-              <h2 class="text-2xl font-bold text-gray-800 mb-2">분석이 지연되고 있습니다</h2>
-              <p class="text-gray-600 mb-6">25초 이상 응답이 없으면 네트워크/레이트리밋/엔진 응답 지연일 수 있습니다.</p>
+              <i class="fas fa-exclamation-circle text-6xl text-red-500 mb-4"></i>
+              <h2 class="text-2xl font-bold text-gray-800 mb-3">${appState.lastError.code}</h2>
+              <p class="text-gray-600 mb-6">${msg}</p>
+
               <div class="flex items-center justify-center gap-3">
-                <button id="btn-retry-analysis" class="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700">
+                <button id="btn-retry" class="px-5 py-2 rounded bg-blue-600 text-white hover:bg-blue-700">
                   다시 시도
                 </button>
-                <button id="btn-back-input" class="px-4 py-2 bg-gray-200 text-gray-800 rounded hover:bg-gray-300">
+                <button id="btn-go-input" class="px-5 py-2 rounded bg-gray-200 text-gray-800 hover:bg-gray-300">
                   입력으로
-                </button>
-                <button id="btn-clear-all" class="px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600">
-                  지우기
                 </button>
               </div>
             </div>
-            <script>
-              (function(){
-                const $ = (id)=>document.getElementById(id);
-                $('btn-retry-analysis')?.addEventListener('click', ()=> {
-                  try { navManager.navTo('processing'); } catch(e) {}
-                });
-                $('btn-back-input')?.addEventListener('click', ()=> {
-                  try { navManager.navTo('input'); } catch(e) {}
-                });
-                $('btn-clear-all')?.addEventListener('click', ()=> {
-                  try {
-                    appState.inputText = '';
-                    appState.matrixData = null;
-                    appState.quizData = null;
-                    const ta = document.querySelector('textarea#input-text');
-                    if (ta) ta.value = '';
-                    if (typeof window.stopSTT === 'function') window.stopSTT();
-                    navManager.navTo('home');
-                  } catch(e) {}
-                });
-              })();
-            </script>
           `;
         }
-        
-        // inputText도 없으면 기존 "데이터가 없습니다" UI 유지
+
+        // 2) 입력은 있는데 데이터만 없으면 '분석중'
+        if (appState.inputText && appState.inputText.trim()) {
+          return `
+            <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
+              <i class="fas fa-spinner fa-spin text-6xl text-blue-500 mb-4"></i>
+              <h2 class="text-2xl font-bold text-gray-800 mb-4">분석 진행 중...</h2>
+              <p class="text-gray-600 mb-6">잠시만 기다려주세요.</p>
+            </div>
+          `;
+        }
+
+        // 3) 완전 빈 상태
         return `
           <div class="bg-white rounded-lg shadow-lg p-8 max-w-4xl mx-auto text-center">
             <i class="fas fa-exclamation-triangle text-6xl text-yellow-500 mb-4"></i>
             <h2 class="text-2xl font-bold text-gray-800 mb-4">데이터가 없습니다</h2>
             <p class="text-gray-600 mb-6">먼저 학습 자료를 입력하고 분석해주세요.</p>
-            <button class="px-6 py-3 bg-blue-600 text-white rounded hover:bg-blue-700" onclick="navManager.navTo('input')">
-              입력 화면으로
-            </button>
           </div>
         `;
       }
@@ -2416,6 +2441,32 @@ const views = {
       }
 
       // [PATCH] 기존 레벨/모드 버튼 이벤트 제거됨 - FixedResultControls에서 처리
+      
+      // ✅ PATCH: retry/go-input 버튼 이벤트 바인딩
+      setTimeout(() => {
+        const btnRetry = document.getElementById('btn-retry');
+        const btnGoInput = document.getElementById('btn-go-input');
+
+        if (btnRetry) {
+          btnRetry.onclick = () => {
+            console.log('[RESULT] retry clicked');
+            appState.lastError = null;
+            // 스냅샷이 있으면 그대로 재시도
+            window.__MS_ANALYZE_GUARD.processing = true;
+            window.__MS_ANALYZE_GUARD.startedAt = Date.now();
+            navManager.navTo('processing');
+          };
+        }
+
+        if (btnGoInput) {
+          btnGoInput.onclick = () => {
+            console.log('[RESULT] go input clicked');
+            window.__MS_ANALYZE_GUARD.processing = false;
+            appState.lastError = null;
+            navManager.navTo('input');
+          };
+        }
+      }, 0);
 
       // SVG 마인드맵 렌더링 (displayMode === 'mindmap'일 때)
       if (appState.displayMode === 'mindmap') {
@@ -3190,6 +3241,17 @@ const FixedResultControls = (() => {
     const originalRender = NavigationManager.prototype.render;
 
     NavigationManager.prototype.render = function(...args) {
+      // ✅ PATCH: processing 락 상태면 input으로 렌더가 역전되는 상황 차단
+      if (window.__MS_ANALYZE_GUARD && window.__MS_ANALYZE_GUARD.processing) {
+        const cur = this.getCurrentView();
+        // 어떤 이유로든 input 렌더가 시도되면 무시하고 processing 유지
+        if (cur === 'input' || appState.currentView === 'input') {
+          console.warn('[RENDER-LOCK] Suppress input render while processing');
+          appState.currentView = 'processing';
+          this.current = 'processing';
+        }
+      }
+      
       originalRender.apply(this, args);
 
       // ✅ 불변 컨트롤바 동작(1회 init + 뷰별 노출)
