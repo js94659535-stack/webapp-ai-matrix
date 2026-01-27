@@ -334,14 +334,17 @@ app.post('/api/engine', async (c) => {
     if (kind === 'summary') {
       // ✅ summary 엔진: 기존 /api/matrix 로직 재사용
       const userId = options?.userId || c.req.header('cf-connecting-ip') || 'anonymous'
-      const level = options?.level || mode || 'standard' // level 우선, 없으면 mode, 최종 fallback 'standard'
+      // HOTFIX: mode → level 변환 (engine-api-client.js와 호환)
+      const level = options?.level || mode || 'standard' // mode를 level로 변환
       const display = options?.display || viewType || 'narrative' // display 우선, 없으면 viewType
       
       console.log('[/api/engine] Summary request:', {
         userId,
         level,
         display,
-        textLength: text.length
+        textLength: text.length,
+        mode: mode || '(not provided)',  // 디버깅용
+        options: options
       })
       
       const req = new Request(new URL('/api/matrix', c.req.url).toString(), {
@@ -1248,7 +1251,6 @@ app.get('/', (c) => {
         <script src="/static/ms-session-patch.js"></script>
         <script src="/static/mode-switch-monitor.js"></script>
         <script src="/static/result-controls-delegate.js"></script>
-        <script src="/static/result-content-v2.js"></script>
     </body>
     </html>
   `)

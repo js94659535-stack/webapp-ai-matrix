@@ -2159,7 +2159,14 @@ const views = {
           throw new Error('SUMMARY_PIPELINE_MISSING');
         }
 
-        const cached = await window.SummaryPipeline.runSummaryOnce();
+        // ✅ HOTFIX: runSummaryOnce에 인자 전달
+        const userId = getUserIdSafe();
+        const cached = await window.SummaryPipeline.runSummaryOnce(
+          text,                      // 입력 텍스트
+          appState.summaryLevel,     // 'brief' | 'standard' | 'detail'
+          appState.displayMode,      // 'summary' | 'structure' | 'mindmap'
+          userId
+        );
         
         if (!cached.ok) {
           throw new Error(cached.error?.message || 'Summary pipeline failed');
