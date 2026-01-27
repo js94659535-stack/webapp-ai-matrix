@@ -503,89 +503,125 @@ app.post('/api/matrix', async (c) => {
        - API 재호출 없이 프론트가 모든 조합을 렌더링 가능
        ============================ */
     
-    // ✅ ONE-BLOCK PATCH: 헬퍼 함수들
-    function targetRangeByLevel(original: string, level: 'brief' | 'standard' | 'detail') {
-      const base = Math.max(50, countKoreanFriendlyChars(original));
-      const keep = level === 'brief' ? 0.30 : level === 'standard' ? 0.40 : 0.50;
-      const min = Math.floor(base * (keep - 0.02));
-      const max = Math.ceil(base * (keep + 0.02));
-      return { base, keep, min: Math.max(30, min), max: Math.max(40, max) };
+    // ✅ PATCH 2: SERVER SUMMARY PROMPT (ONE BLOCK)
+    function buildSummaryPrompt(params: { text: string; level: string; viewType: string }): string {
+      const { text, level, viewType } = params;
+      const L = level; // brief|standard|detail
+      const V = viewType; // narrative|structured|mindmap
+
+      const targets: Record<string, { keep: number; tol: number }> = {
+        brief:    { keep: 0.30, tol: 0.02 },
+        standard: { keep: 0.40, tol: 0.02 },
+        detail:   { keep: 0.50, tol: 0.02 },
+      };
+
+      const t = targets[L] || targets.standard;
+
+      // 공통 규칙: "요약"은 의미 압축이며, 단순 절단 금지
+      const common = `
+너는 학습 콘텐츠를 '시험/기억'으로 전환하는 요약 엔진이다.
+절대 규칙:
+- 단순히 앞/뒤를 잘라내는 '글자수 절단'을 하지 마라.
+- 의미 단위로 재구성하여 핵심→근거→세부를 남겨라.
+- 반드시 아래 JSON 스키마만 출력하라(설명/마크다운/코드블록 금지).
+- 길이 목표: 원문 대비 ${Math.round(t.keep*100)}% (허용오차 ±${Math.round(t.tol*100)}%).
+- 한국어로 작성.
+`;
+
+      const narrativeSpec = `
+[서술하기 요구]
+- 3~7문장. 핵심 주장/정의/원리 → 근거/예시 → 주의점/시험포인트 순.
+- 학습자가 바로 암기/이해할 수 있게 문장 밀도 높게.
+JSON:
+{
+  "ok": true,
+  "level": "${L}",
+  "viewType": "narrative",
+  "meta": { "keepRatioTarget": ${t.keep}, "tolerance": ${t.tol} },
+  "narrative": {
+    "title": "핵심 제목(1줄)",
+    "summary": "요약문(문장형)",
+    "keyPoints": ["핵심1","핵심2","핵심3"],
+    "examHints": ["시험포인트1","시험포인트2"]
+  }
+}
+`;
+
+      const structuredSpec = `
+[구조화 요구] (참고서 위계 + 용어정리 'OO: ~~' 필수)
+- 참고서 목차처럼 위계 표시:
+  I. 대단원
+    1. 중단원
+      (1) 소단원
+        a) 세부
+- 하단에 '용어정리' 섹션을 반드시 포함:
+  용어정리:
+    - 용어1: 정의(한 줄)
+    - 용어2: 정의(한 줄)
+JSON:
+{
+  "ok": true,
+  "level": "${L}",
+  "viewType": "structured",
+  "meta": { "keepRatioTarget": ${t.keep}, "tolerance": ${t.tol} },
+  "structured": {
+    "outline": [
+      { "h1": "I. ...", "children": [
+        { "h2": "1. ...", "children": [
+          { "h3": "(1) ...", "bullets": ["a) ...","b) ..."] }
+        ]}
+      ]}
+    ],
+    "terms": [
+      { "term": "OO", "def": "~~" },
+      { "term": "OO", "def": "~~" }
+    ],
+    "examHints": ["시험포인트1","시험포인트2"]
+  }
+}
+`;
+
+      const mindmapSpec = `
+[마인드맵 요구] (지식의 연결이 보이는 구조)
+- 중앙 주제(center) 1개
+- 주장(claim) - 근거(evidence) - 세부(detail) 관계를 edge로 연결
+- node는 클릭 시 보여줄 'note' 포함
+JSON:
+{
+  "ok": true,
+  "level": "${L}",
+  "viewType": "mindmap",
+  "meta": { "keepRatioTarget": ${t.keep}, "tolerance": ${t.tol} },
+  "mindmap": {
+    "centerNode": { "id": "C0", "label": "핵심주제", "note": "핵심 설명" },
+    "nodes": [
+      { "id": "N1", "label": "주장", "type": "claim", "note": "설명" },
+      { "id": "N2", "label": "근거", "type": "evidence", "note": "설명" },
+      { "id": "N3", "label": "세부", "type": "detail", "note": "설명" }
+    ],
+    "edges": [
+      { "from": "C0", "to": "N1", "rel": "main" },
+      { "from": "N1", "to": "N2", "rel": "because" },
+      { "from": "N2", "to": "N3", "rel": "expands" }
+    ],
+    "quizSeeds": [
+      { "q": "N1의 근거는 무엇인가?", "a": "N2", "type": "link" }
+    ]
+  }
+}
+`;
+
+      const spec = (V === 'structured') ? structuredSpec : (V === 'mindmap') ? mindmapSpec : narrativeSpec;
+
+      return `${common}\n원문:\n${text}\n\n${spec}`;
     }
 
-    function buildSystemPrompt(): string {
-      return [
-        `당신은 학습 콘텐츠를 '시험/이해/기억'에 최적화해 요약하는 전문가입니다.`,
-        `절대 규칙:`,
-        `- 글자수 맞추려고 문장을 '중간에서 자르기' 금지.`,
-        `- 의미 단위로 재서술하여 요약할 것.`,
-        `- 결과는 반드시 JSON 하나로만 출력(코드블록/설명문 금지).`,
-        `- 'structured'는 참고서처럼 위계를 분명히: 대단원→중단원→소단원.`,
-        `- 'glossary'는 반드시 "용어: 정의" 형식으로 8~20개.`,
-        `- 'mindmap'은 nodes/edges를 제공: 주장-근거-세부 관계가 드러나게.`,
-      ].join('\n');
-    }
-
-    function buildUserPrompt(originalText: string): string {
-      const brief = targetRangeByLevel(originalText, 'brief');
-      const standard = targetRangeByLevel(originalText, 'standard');
-      const detail = targetRangeByLevel(originalText, 'detail');
-
-      return [
-        `아래 원문을 3단계(brief/standard/detail)×3표현(summary/structure/mindmap)으로 생성하세요.`,
-        ``,
-        `압축 규칙(공백 제외 글자수 기준, 허용오차 ±2%):`,
-        `- brief: ${brief.min}~${brief.max} 글자(원문 대비 약 30% 남김)`,
-        `- standard: ${standard.min}~${standard.max} 글자(원문 대비 약 40% 남김)`,
-        `- detail: ${detail.min}~${detail.max} 글자(원문 대비 약 50% 남김)`,
-        ``,
-        `출력 JSON 스키마(반드시 이 키를 모두 채울 것):`,
-        `{`,
-        `  "levels": {`,
-        `    "brief": {`,
-        `      "narrative": { "text": "..." },`,
-        `      "structured": { "outline": [...], "glossary": ["용어: 정의", ...] },`,
-        `      "mindmap": { "center": "핵심주제", "nodes": [{"id":"n1","label":"..."},...], "edges": [{"from":"n1","to":"n2","label":"근거/세부/원인/결과"},...] }`,
-        `    },`,
-        `    "standard": { ... 동일 ... },`,
-        `    "detail": { ... 동일 ... }`,
-        `  }`,
-        `}`,
-        ``,
-        `structured.outline 형식(예시):`,
-        `[`,
-        `  {"title":"대주제", "items":[`,
-        `    {"title":"중주제", "items":[ "소주제: 핵심요지", "소주제: 핵심요지" ]}`,
-        `  ]}`,
-        `]`,
-        ``,
-        `원문:`,
-        originalText
-      ].join('\n');
-    }
-
-    function validateLevelsPayload(payload: any): boolean {
-      const levels: ('brief' | 'standard' | 'detail')[] = ['brief', 'standard', 'detail'];
-      for (const lv of levels) {
-        const block = payload?.levels?.[lv];
-        if (!block?.narrative?.text) return false;
-        if (!Array.isArray(block?.structured?.outline)) return false;
-        if (!Array.isArray(block?.structured?.glossary) || block.structured.glossary.length < 3) return false;
-        if (!block?.mindmap?.center) return false;
-        if (!Array.isArray(block?.mindmap?.nodes) || block.mindmap.nodes.length < 3) return false;
-        if (!Array.isArray(block?.mindmap?.edges)) return false;
-      }
-      return true;
-    }
-
-    function enforceLengthHint(original: string, textContent: string, level: 'brief' | 'standard' | 'detail') {
-      const { min, max } = targetRangeByLevel(original, level);
-      const n = countKoreanFriendlyChars(textContent);
-      return { ok: n >= min && n <= max, n, min, max };
-    }
-
-    // ✅ 프롬프트 생성
-    const systemPrompt = buildSystemPrompt();
-    const userPrompt = buildUserPrompt(text);
+    // ✅ 프롬프트 생성 (level과 viewType 기반)
+    // Frontend에서 options로 전달된 summaryLevel과 displayMode 사용
+    const level = (c.req.query('level') || text.slice(0, 1000).length > 500 ? 'detail' : 'standard') as string;
+    const viewType = (c.req.query('viewType') || 'narrative') as string;
+    
+    const prompt = buildSummaryPrompt({ text, level, viewType });
     
     // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
     // 런타임 환경변수로 제어: USE_MOCK=true/false
@@ -675,14 +711,14 @@ JSON 스키마:
           {
             role: 'user',
             parts: [
-              { text: systemPrompt + '\n\n' + userPrompt }
+              { text: prompt }
             ]
           }
         ],
         generationConfig: {
           temperature: 0.2,
           topP: 0.9,
-          maxOutputTokens: 8192  // ✅ 3×3 스키마 전체 생성 위해 증가
+          maxOutputTokens: 4096  // ✅ viewType별 단일 생성
         }
       })
     })
@@ -733,7 +769,6 @@ JSON 스키마:
 
     // JSON 파싱 시도
     let parsedData
-    let validationPassed = false
     
     try {
       const cleanedText = textResponse
@@ -743,104 +778,19 @@ JSON 스키마:
       
       parsedData = JSON.parse(cleanedText)
       
-      // ✅ ONE-BLOCK PATCH: 스키마 검증
-      validationPassed = validateLevelsPayload(parsedData)
-      
-      if (!validationPassed) {
-        console.log('[SCHEMA-VALIDATION] First attempt failed, retrying...')
-        
-        // 1회 재시도
-        const retryPrompt = `JSON이 깨졌거나 스키마가 누락되었습니다. 오직 JSON 하나로, 모든 키를 채워서 다시 출력하세요.\n\n${userPrompt}`
-        
-        const retryResponse = await fetch(geminiUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [{ text: systemPrompt + '\n\n' + retryPrompt }]
-              }
-            ],
-            generationConfig: {
-              temperature: 0.2,
-              topP: 0.9,
-              maxOutputTokens: 8192
-            }
-          })
-        })
-        
-        if (retryResponse.ok) {
-          const retryGeminiResponse = await retryResponse.json()
-          const retryTextResponse = retryGeminiResponse.candidates?.[0]?.content?.parts?.[0]?.text
-          
-          if (retryTextResponse) {
-            const retryCleanedText = retryTextResponse
-              .replace(/```json\s*/g, '')
-              .replace(/```\s*/g, '')
-              .trim()
-            
-            parsedData = JSON.parse(retryCleanedText)
-            validationPassed = validateLevelsPayload(parsedData)
-            
-            if (validationPassed) {
-              console.log('[SCHEMA-VALIDATION] Retry succeeded')
-            }
-          }
-        }
-      }
-      
-      // 검증 실패 시 에러 반환
-      if (!validationPassed) {
-        console.error('[SCHEMA-VALIDATION] All attempts failed')
-        return c.json({
-          ok: false,
-          error: {
-            code: 'SUMMARY_SCHEMA_INVALID',
-            message: 'AI 응답이 요구사항을 충족하지 못했습니다. 다시 시도해주세요.'
-          }
-        }, 500)
-      }
-      
-      // ✅ 길이 검사 (디버그용, 강제 컷팅은 하지 않음)
-      const briefCheck = enforceLengthHint(text, parsedData.levels.brief.narrative.text, 'brief')
-      const stdCheck = enforceLengthHint(text, parsedData.levels.standard.narrative.text, 'standard')
-      const detCheck = enforceLengthHint(text, parsedData.levels.detail.narrative.text, 'detail')
-      
-      console.log('[LENGTH-CHECK]', {
-        brief: `${briefCheck.n}자 (목표: ${briefCheck.min}~${briefCheck.max}, ${briefCheck.ok ? 'OK' : 'NG'})`,
-        standard: `${stdCheck.n}자 (목표: ${stdCheck.min}~${stdCheck.max}, ${stdCheck.ok ? 'OK' : 'NG'})`,
-        detail: `${detCheck.n}자 (목표: ${detCheck.min}~${detCheck.max}, ${detCheck.ok ? 'OK' : 'NG'})`
-      })
-      
-      // 메타 정보 추가
-      parsedData._meta = {
-        lengthCheck: { brief: briefCheck, standard: stdCheck, detail: detCheck }
-      }
+      console.log('[SUMMARY-ENGINE] Response received:', {
+        level: parsedData.level,
+        viewType: parsedData.viewType,
+        ok: parsedData.ok
+      });
 
-      // ✅ 새 스키마(levels) → 기존 스키마(summary) 변환
-      if (parsedData.levels && !parsedData.summary) {
-        console.log('[SCHEMA-CONVERSION] Converting levels → summary schema')
+      // ✅ 단일 viewType 응답을 summary 스키마로 변환
+      if (!parsedData.summary) {
         parsedData.summary = {
-          simple: {
-            narrative: parsedData.levels.brief?.narrative?.text || '',
-            structured: JSON.stringify(parsedData.levels.brief?.structured || {}),
-            mindmap: parsedData.levels.brief?.mindmap || {},
-            selfTest: { passScore: 80, questions: [] }
-          },
-          standard: {
-            narrative: parsedData.levels.standard?.narrative?.text || '',
-            structured: JSON.stringify(parsedData.levels.standard?.structured || {}),
-            mindmap: parsedData.levels.standard?.mindmap || {},
-            selfTest: { passScore: 80, questions: [] }
-          },
-          detailed: {
-            narrative: parsedData.levels.detail?.narrative?.text || '',
-            structured: JSON.stringify(parsedData.levels.detail?.structured || {}),
-            mindmap: parsedData.levels.detail?.mindmap || {},
-            selfTest: { passScore: 80, questions: [] }
-          }
-        }
+          simple: parsedData,
+          standard: parsedData,
+          detailed: parsedData
+        };
       }
 
       // ✅ 기본 필드 검증
