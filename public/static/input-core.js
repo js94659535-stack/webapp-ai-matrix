@@ -69,11 +69,13 @@
      * - 현재 텍스트와 커서 위치 저장
      */
     onSttStart() {
+      // ✅ FIX: 붙여넣기 후 녹음 시 내용 유지 - textarea 값을 stable로 동기화
+      this.lastStableText = this.textarea.value;
       this.baseText = this.lastStableText;
       this.cursorPos = this.textarea.selectionStart || this.lastStableText.length;
       this.interimText = '';
       this.sttActive = true;
-      console.log('[InputCore] STT started at position:', this.cursorPos);
+      console.log('[InputCore] STT started at position:', this.cursorPos, '| baseText length:', this.baseText.length);
     }
 
     /**
@@ -126,7 +128,13 @@
     onSttStop() {
       this.sttActive = false;
       this.interimText = '';
-      this.textarea.value = this.lastStableText;
+      // ✅ FIX: 녹음 후 타이핑/붙여넣기 내용 유실 방지 - textarea 현재 값 존중
+      // textarea에 사용자가 직접 입력했을 수 있으므로 덮어쓰지 않음
+      const currentValue = this.textarea.value;
+      if (currentValue !== this.lastStableText) {
+        console.log('[InputCore] User edited during STT, preserving user input');
+        this.lastStableText = currentValue;
+      }
       console.log('[InputCore] STT stopped, final text:', this.lastStableText.length, 'chars');
       
       // appState 동기화

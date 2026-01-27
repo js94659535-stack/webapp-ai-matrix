@@ -133,8 +133,17 @@
         return false;
       }
 
-      if (this.state !== 'idle') {
-        console.warn('[STTManager] Already recording or processing');
+      // ✅ FIX: 지우기 후 재시작 불가 - 상태 체크 완화
+      if (this.state === 'recording') {
+        console.warn('[STTManager] Already recording, stopping first');
+        this.stop();
+        // 짧은 딜레이 후 재시도
+        setTimeout(() => this.start(), 300);
+        return false;
+      }
+
+      if (this.state === 'processing') {
+        console.warn('[STTManager] Still processing, please wait');
         return false;
       }
 
