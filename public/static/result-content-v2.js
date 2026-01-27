@@ -33,6 +33,27 @@
     return out;
   }
 
+  // ✅ ONE-CHUNK PATCH: 서버 스키마 → ResultUI 매핑
+  window.__mapSummaryForResultUI = function(engineResponse) {
+    // engineResponse: { ok, kind:'summary', mode, viewType, data:{...} }
+    const data = engineResponse?.data || {};
+    const vt = data?.meta?.viewType || engineResponse?.viewType || 'narrative';
+
+    return {
+      ok: true,
+      kind: 'summary',
+      meta: data.meta,
+      // ResultUI가 사용하는 통일 필드
+      narrative: data.narrative,
+      structured: data.structured,
+      mindmap: data.mindmap,
+      // 현재 선택된 viewType의 주 컨텐츠를 쉽게 뽑기
+      primary: (vt === 'structured') ? data.structured
+              : (vt === 'mindmap') ? data.mindmap
+              : data.narrative
+    };
+  };
+
   window.MS_renderResultBody = function(data) {
     if (!window.resultUI) {
       console.error('[MS_RENDER_V3] ResultUI not available');

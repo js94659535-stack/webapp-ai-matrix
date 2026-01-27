@@ -16,8 +16,15 @@
   window.callEngineAPI = async function(kind, text, options = {}) {
     const startTime = Date.now();
     
+    // ✅ ONE-CHUNK PATCH: 표준화
+    const mode = options.mode || options.level || 'standard';
+    const viewType = options.viewType || options.displayMode || 'narrative';
+    const userId = options.userId || options.options?.userId;
+    
     console.log(`[ENGINE-API] Calling ${kind} engine...`, {
       textLength: text.length,
+      mode,
+      viewType,
       options
     });
 
@@ -30,10 +37,11 @@
         body: JSON.stringify({
           kind,
           text,
-          mode: options.mode,
-          viewType: options.viewType,
+          mode,
+          viewType,
           options: {
-            userId: options.userId
+            userId,
+            ...(options.options || {})
           }
         })
       });
