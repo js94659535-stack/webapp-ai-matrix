@@ -495,70 +495,139 @@ app.post('/api/matrix', async (c) => {
     const targets = computeTargets(text)
     
     /* ============================
-       ✅ ONE-BLOCK PATCH: SUMMARY ENGINE FINAL v2
+       ✅ [A] 서버 요약 엔진 프롬프트 - 통째 교체 블록
        목표:
-       - /api/matrix 응답 스키마를 항상 동일하게 강제
-       - 3레벨(simple/standard/detailed) × 4모드(narrative/structured/mindmap/selfTest) 전부 채움
-       - mindmap: 최소 5노드, 4에지
-       - selfTest: 최소 5문항
+       - 2중 구조 제어(Depth × Mode)를 서버에서 한 번의 생성 파이프라인으로 보장
+       - 요약률 ±2% 엄수 (공백 제외 글자 수 기준)
+       - 서술/구조/마인드맵 결과를 동일한 의미 구조에서 파생
+       - API 재호출 최소화 (결과 캐시 재사용, 모드 전환은 렌더링만)
        ============================ */
-    const MATRIX_SCHEMA_PROMPT = `당신은 한국어 학습 요약 엔진입니다. 아래 "입력 텍스트"를 3가지 수준(간단/표준/상세)으로 분석하여 JSON만 출력하세요.
-절대 마크다운/설명/코드블록/주석을 출력하지 마세요. JSON 이외의 문자는 실패입니다.
+    
+    // 요약률 계산 (공백 제외 문자수 기준)
+    const baseChars = countKoreanFriendlyChars(text)
+    const ratios = {
+      brief: { target: Math.round(baseChars * 0.30), min: Math.floor(baseChars * 0.28), max: Math.ceil(baseChars * 0.32) },
+      standard: { target: Math.round(baseChars * 0.40), min: Math.floor(baseChars * 0.38), max: Math.ceil(baseChars * 0.42) },
+      detail: { target: Math.round(baseChars * 0.50), min: Math.floor(baseChars * 0.48), max: Math.ceil(baseChars * 0.52) }
+    }
+    
+    const SEMANTIC_ENGINE_PROMPT = `당신은 한국어 학습 요약 엔진입니다. 아래 원문을 분석하여 "공통 의미 구조(semanticTree)"를 먼저 생성하고, 이를 기반으로 3가지 깊이(brief/standard/detail) × 3가지 모드(narrative/structural/mindmap)를 파생시킵니다.
+
+절대 마크다운/설명/코드블록/주석을 출력하지 마세요. JSON만 출력하세요.
+
+[STEP 1] 공통 의미 구조 생성 (semanticTree)
+원문을 분석하여 다음 구조를 생성합니다:
+
+1. centerConcept: 핵심 주제 1개 (10자 이내)
+2. level1Concepts: 상위 개념 3~6개 (각 15자 이내)
+3. level2Details: 각 상위 개념의 근거/세부 2~4개 (각 30자 이내)
+4. relationships: 개념 간 관계
+   - cause_of: A가 B의 원인
+   - result_of: A가 B의 결과
+   - part_of: A가 B의 일부
+   - example_of: A가 B의 예시
+   - contrast_with: A와 B가 대조
+   - parallel_to: A와 B가 유사
+
+[STEP 2] 모드별 파생 생성
+
+A) narrative (서술형)
+- semanticTree를 자연스러운 문장으로 변환
+- 정의 → 설명 → 예시 흐름 유지
+- 불릿/번호 금지, 순수 문장만
+- 요약률 엄수:
+  * brief: ${ratios.brief.min}~${ratios.brief.max}자 (목표 ${ratios.brief.target}자, 공백 제외)
+  * standard: ${ratios.standard.min}~${ratios.standard.max}자 (목표 ${ratios.standard.target}자, 공백 제외)
+  * detail: ${ratios.detail.min}~${ratios.detail.max}자 (목표 ${ratios.detail.target}자, 공백 제외)
+
+B) structural (구조화)
+- semanticTree의 위계를 시각적으로 표현
+- 형식:
+  ① 상위개념 A
+    - 하위개념 1: 정의
+    - 하위개념 2: 역할
+  ② 상위개념 B
+    - ...
+- "용어: 정의" 형태 적극 사용
+- 문장을 쪼갠 것이 아닌, 개념 단위로 구성
+
+C) mindmap (마인드맵)
+- semanticTree를 JSON 노드/엣지로 변환
+- 깊이별 노드 수:
+  * brief: level1 중심 (5~8개 노드)
+  * standard: level1 + 일부 level2 (8~12개 노드)
+  * detail: level1 + 전체 level2 (12~20개 노드)
+- 모든 엣지는 type 필드 포함 (cause_of, part_of 등)
+- 텍스트 카드 금지, 관계(edge)가 핵심
+
+[STEP 3] 퀴즈 생성 (selfTest)
+- semanticTree 기반으로 각 깊이별 5문항 이상 생성
+- 문항 유형:
+  * "A가 B의 원인인 이유는?"
+  * "다음 중 [상위개념]에 속하지 않는 것은?"
+  * "A와 B의 관계를 올바르게 설명한 것은?"
+- 노드-엣지 관계를 묻는 문항 우선
 
 [필수 출력 스키마]
 {
+  "meta": {
+    "baseChars": ${baseChars},
+    "targetRatios": {
+      "brief": 0.30,
+      "standard": 0.40,
+      "detail": 0.50
+    }
+  },
+  "semanticTree": {
+    "centerConcept": "핵심 주제",
+    "level1Concepts": [
+      { "id": "L1-1", "label": "상위개념A", "description": "설명" }
+    ],
+    "level2Details": [
+      { "id": "L2-1", "parentId": "L1-1", "label": "세부내용", "description": "설명" }
+    ],
+    "relationships": [
+      { "from": "L1-1", "to": "L2-1", "type": "cause_of" }
+    ]
+  },
   "summary": {
     "simple": {
-      "narrative": "(50~100자) 핵심만 서술",
-      "structured": "(불릿형) - 핵심\n- 요점",
+      "narrative": "brief 서술형 요약 (${ratios.brief.min}~${ratios.brief.max}자)",
+      "structured": "brief 구조화 요약",
       "mindmap": {
-        "title": "한 줄 제목",
-        "nodes": [{ "id": "n1", "label": "개념" }],
-        "edges": [{ "from": "root", "to": "n1" }]
+        "title": "핵심",
+        "nodes": [{ "id": "C", "label": "중심", "level": 0 }, { "id": "N1", "label": "개념", "level": 1 }],
+        "edges": [{ "from": "C", "to": "N1", "type": "part_of" }]
       },
       "selfTest": {
         "passScore": 80,
-        "questions": [{ "q": "질문1?", "a": "답변1" }]
+        "questions": [{ "q": "질문?", "a": "답변" }]
       }
     },
     "standard": {
-      "narrative": "(150~250자) 핵심+맥락 서술",
-      "structured": "(불릿형) - 핵심\n- 요점\n- 근거",
-      "mindmap": {
-        "title": "제목",
-        "nodes": [{ "id": "n1", "label": "개념" }],
-        "edges": [{ "from": "root", "to": "n1" }]
-      },
-      "selfTest": {
-        "passScore": 80,
-        "questions": [{ "q": "질문1?", "a": "답변1" }]
-      }
+      "narrative": "standard 서술형 요약 (${ratios.standard.min}~${ratios.standard.max}자)",
+      "structured": "standard 구조화 요약",
+      "mindmap": { "title": "...", "nodes": [...], "edges": [...] },
+      "selfTest": { "passScore": 80, "questions": [...] }
     },
     "detailed": {
-      "narrative": "(300~500자) 개념+논리+예시+근거 상세 서술",
-      "structured": "(불릿형) - 개념\n- 논리\n- 예시\n- 정리",
-      "mindmap": {
-        "title": "상세 제목",
-        "nodes": [{ "id": "n1", "label": "개념" }],
-        "edges": [{ "from": "root", "to": "n1" }]
-      },
-      "selfTest": {
-        "passScore": 80,
-        "questions": [{ "q": "질문1?", "a": "답변1" }]
-      }
+      "narrative": "detail 서술형 요약 (${ratios.detail.min}~${ratios.detail.max}자)",
+      "structured": "detail 구조화 요약",
+      "mindmap": { "title": "...", "nodes": [...], "edges": [...] },
+      "selfTest": { "passScore": 80, "questions": [...] }
     }
   }
 }
 
 [필수 규칙]
-1. 모든 필드 존재(빈 문자열/빈 배열이라도)
-2. simple < standard < detailed 순으로 내용 깊이 증가
-3. mindmap: 각 수준별로 최소 5개 노드, 4개 에지
-4. selfTest: 각 수준별로 최소 5문항(q는 질문, a는 정답)
-5. narrative는 문장형, structured는 불릿형
-6. passScore는 80 고정
+1. semanticTree를 먼저 완성한 후, 이를 기반으로 모든 모드 파생
+2. 요약률 ±2% 엄수 (공백 제외 문자수로 검증)
+3. narrative: 자연 문장만, 불릿/번호 금지
+4. structural: 위계 구조 명확, "용어: 정의" 형태
+5. mindmap: 노드 최소 5개, 엣지에 type 필수
+6. selfTest: 각 깊이별 최소 5문항
 
-[입력 텍스트]
+[원문]
 ${text}
 `;
     
@@ -650,7 +719,7 @@ JSON 스키마:
           {
             parts: [
               {
-                text: MATRIX_SCHEMA_PROMPT
+                text: SEMANTIC_ENGINE_PROMPT
               }
             ]
           }
@@ -658,7 +727,7 @@ JSON 스키마:
         generationConfig: {
           temperature: 0.2,
           topP: 0.9,
-          maxOutputTokens: 2048
+          maxOutputTokens: 4096  // ✅ semanticTree + 3×3 모드 생성 위해 증가
         }
       })
     })
@@ -717,9 +786,31 @@ JSON 스키마:
       
       parsedData = JSON.parse(cleanedText)
 
-      // ✅ PATCH A: 기본 필드만 검증 (normalize가 보정할 것)
+      // ✅ [A] semanticTree 검증
       if (!parsedData.summary) {
         throw new Error('필수 필드 누락: summary')
+      }
+      
+      // ✅ semanticTree 존재 시 로깅
+      if (parsedData.semanticTree) {
+        console.log('[SEMANTIC-TREE] Generated:', {
+          centerConcept: parsedData.semanticTree.centerConcept,
+          level1Count: parsedData.semanticTree.level1Concepts?.length || 0,
+          level2Count: parsedData.semanticTree.level2Details?.length || 0,
+          relationshipsCount: parsedData.semanticTree.relationships?.length || 0
+        })
+      }
+      
+      // ✅ 요약률 검증 (공백 제외 문자수)
+      if (parsedData.summary) {
+        ;(['simple', 'standard', 'detailed'] as const).forEach((level) => {
+          const narrative = parsedData.summary[level]?.narrative
+          if (narrative) {
+            const actualChars = countKoreanFriendlyChars(narrative)
+            const actualRatio = actualChars / baseChars
+            console.log(`[RATIO-CHECK] ${level}: ${actualChars}자 / ${baseChars}자 = ${(actualRatio * 100).toFixed(1)}%`)
+          }
+        })
       }
 
     } catch (parseError) {
@@ -734,8 +825,22 @@ JSON 스키마:
       }, 500)
     }
 
-    // ✅ PATCH A: Normalize to standard schema (3-level × 4-mode)
+    // ✅ [A] Normalize to standard schema + semanticTree 포함
     const normalized = normalizeMatrix(parsedData, text)
+    
+    // ✅ semanticTree를 응답에 포함 (캐시 및 클라이언트 전달용)
+    if (parsedData.semanticTree) {
+      (normalized as any).semanticTree = parsedData.semanticTree
+    }
+    
+    // ✅ meta에 요약률 정보 추가
+    if (parsedData.meta) {
+      (normalized as any).meta = {
+        ...normalized.meta,
+        targetRatios: parsedData.meta.targetRatios,
+        baseChars: parsedData.meta.baseChars
+      }
+    }
 
     // ✅ 캐시에 저장
     await setCache(db, cacheKey, effectiveUserId, normalized)
