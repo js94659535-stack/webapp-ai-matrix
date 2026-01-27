@@ -3382,10 +3382,15 @@ function bootstrapApp() {
       appState.matrixData = null;
       appState.quizData = null;
 
-      // 2) InputCore 초기화
+      // 2) InputCore 초기화 + reset
       if (window.inputCore) {
         window.inputCore.clear();
         console.log('[ERASER] InputCore cleared');
+        // ✅ 추가: 내부 상태 완전 리셋 (지우기 후 입력 불가 방지)
+        if (typeof window.inputCore.reset === 'function') {
+          window.inputCore.reset();
+          console.log('[ERASER] InputCore reset complete');
+        }
       } else {
         // Fallback: textarea 직접 초기화
         const textarea = document.querySelector('textarea#input-text');

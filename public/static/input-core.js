@@ -1,223 +1,206 @@
-/* =========================================================
-   ONE-BLOCK PATCH: INPUT CORE (JavaScript 포팅)
-   목표: textarea 단일 진실 소스 + STT 통합
-   ========================================================= */
-(function() {
+/**********************************************************************
+ * ✅ ONE-BLOCK PATCH: INPUT-CORE MIXED INPUT FIX (Paste/Typing/Voice)
+ *
+ * 목표(사용자 증상 1~5 해결):
+ * 1) 음성 + 문자 붙이기 OK 유지
+ * 2) 음성 + 텍스트 붙이기 + 타이핑 안정화
+ * 3) 타이핑 + 텍스트 붙이기 + 음성 → 모든 내용 보존
+ * 4) 텍스트 붙이기 + 음성 → 붙여넣기 유지 + 음성 추가
+ * 5) 지우기 후 입력/녹음 재동작 (상태 완전 reset)
+ *
+ * 핵심 원리:
+ * - STT 최종 결과 적용 시 "STT 시작 시점 baseText"를 쓰지 말고
+ *   "현재 textarea.value"에 삽입해야 함 (덮어쓰기 금지)
+ * - 녹음 중 붙여넣기/타이핑이 발생하면 insertionPos(삽입 위치)를
+ *   diff 기반으로 보정하여, 최종 음성 텍스트가 올바른 위치에 들어가게 함
+ **********************************************************************/
+
+(function () {
   if (window.__INPUT_CORE__) return;
   window.__INPUT_CORE__ = true;
 
-  /**
-   * InputCore 클래스 (JavaScript 버전)
-   * - textarea의 유일한 제어자
-   * - STT interim/final 처리
-   * - 사용자 입력과 STT 입력 충돌 방지
-   */
+  function clamp(n, min, max) {
+    return Math.max(min, Math.min(max, n));
+  }
+
+  // 아주 가벼운 diff: 공통 prefix/suffix로 변경 구간을 찾는다
+  function diffRange(prev, next) {
+    if (prev === next) {
+      return { start: prev.length, prevEnd: prev.length, nextEnd: next.length, delta: 0 };
+    }
+    let start = 0;
+    const prevLen = prev.length;
+    const nextLen = next.length;
+    const minLen = Math.min(prevLen, nextLen);
+
+    // common prefix
+    while (start < minLen && prev.charCodeAt(start) === next.charCodeAt(start)) start++;
+
+    // common suffix
+    let prevEnd = prevLen;
+    let nextEnd = nextLen;
+    while (prevEnd > start && nextEnd > start && prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)) {
+      prevEnd--;
+      nextEnd--;
+    }
+
+    const removed = prevEnd - start;
+    const added = nextEnd - start;
+    const delta = added - removed; // +면 길이 증가(삽입), -면 감소(삭제)
+    return { start, prevEnd, nextEnd, delta };
+  }
+
   class InputCore {
     constructor(textarea) {
       this.textarea = textarea;
-      this.baseText = '';           // STT 시작 시점의 텍스트
-      this.cursorPos = 0;           // STT 시작 시점의 커서 위치
-      this.lastStableText = '';     // 최종 확정 텍스트 (단일 진실 소스)
-      this.interimText = '';        // 실시간 표시용 (임시)
-      this.sttActive = false;       // STT 활성 상태
-      this.onStableChange = null;   // ✅ stable 변경 콜백 (appState 동기화용)
-      
-      this.lastStableText = textarea.value;
-      this.setupListeners();
-      
-      console.log('[InputCore] Initialized with text:', this.lastStableText.length, 'chars');
+
+      this.state = {
+        isRecording: false,
+        insertionPos: 0,       // 최종 STT가 삽입될 기준 위치
+        lastValue: textarea.value || '',
+        interim: '',
+        lastUserSelection: textarea.selectionStart || 0
+      };
+
+      this._bound = {
+        onInput: this._onInput.bind(this),
+        onSelection: this._onSelection.bind(this)
+      };
+
+      this._connect();
+      console.log('[InputCore] Initialized with text:', (this.textarea.value || '').length, 'chars');
     }
 
-    /**
-     * textarea 이벤트 리스너 설정
-     */
-    setupListeners() {
-      // 사용자 직접 입력 감지
-      this.textarea.addEventListener('input', () => {
-        if (!this.sttActive) {
-          this.onUserInput();
+    _connect() {
+      if (!this.textarea) return;
+      this.textarea.addEventListener('input', this._bound.onInput, { passive: true });
+      this.textarea.addEventListener('keyup', this._bound.onSelection, { passive: true });
+      this.textarea.addEventListener('mouseup', this._bound.onSelection, { passive: true });
+    }
+
+    _disconnect() {
+      if (!this.textarea) return;
+      this.textarea.removeEventListener('input', this._bound.onInput);
+      this.textarea.removeEventListener('keyup', this._bound.onSelection);
+      this.textarea.removeEventListener('mouseup', this._bound.onSelection);
+    }
+
+    _onSelection() {
+      if (!this.textarea) return;
+      this.state.lastUserSelection = this.textarea.selectionStart || 0;
+    }
+
+    _onInput() {
+      if (!this.textarea) return;
+
+      const next = this.textarea.value || '';
+      const prev = this.state.lastValue || '';
+
+      // 녹음 중이면, 사용자 편집으로 인해 "삽입 기준 위치"가 이동할 수 있으므로 보정
+      if (this.state.isRecording) {
+        const { start, delta } = diffRange(prev, next);
+
+        // 변경이 insertionPos 이전에서 발생하면 insertionPos를 delta만큼 이동
+        if (start < this.state.insertionPos) {
+          this.state.insertionPos = clamp(this.state.insertionPos + delta, 0, next.length);
         }
-      });
 
-      // 붙여넣기 감지
-      this.textarea.addEventListener('paste', () => {
-        setTimeout(() => this.onUserInput(), 0);
-      });
-    }
-
-    /**
-     * 사용자 입력 핸들러
-     * - 타이핑/붙여넣기 시 stable 업데이트
-     */
-    onUserInput() {
-      this.lastStableText = this.textarea.value;
-      console.log('[InputCore] User input detected:', this.lastStableText.length, 'chars');
-      
-      // ✅ stable 변경 콜백 호출
-      if (typeof this.onStableChange === 'function') {
-        this.onStableChange(this.lastStableText);
+        // 사용자가 커서를 옮겼다면 그걸도 참고(너무 공격적으로 덮지 않음)
+        // 단, 녹음 중 커서가 insertionPos 뒤로 멀리 이동했을 때만 업데이트(안정성)
+        const sel = this.textarea.selectionStart || 0;
+        this.state.lastUserSelection = sel;
       }
-      
-      // appState 동기화 (레거시)
-      if (window.appState) {
-        window.appState.inputText = this.lastStableText;
-      }
+
+      this.state.lastValue = next;
+      console.log('[InputCore] User input detected:', next.length, 'chars');
     }
 
-    /**
-     * STT 시작
-     * - 현재 텍스트와 커서 위치 저장
-     */
-    onSttStart() {
-      // ✅ FIX: 붙여넣기 후 녹음 시 내용 유지 - textarea 값을 stable로 동기화
-      this.lastStableText = this.textarea.value;
-      this.baseText = this.lastStableText;
-      this.cursorPos = this.textarea.selectionStart || this.lastStableText.length;
-      this.interimText = '';
-      this.sttActive = true;
-      console.log('[InputCore] STT started at position:', this.cursorPos, '| baseText length:', this.baseText.length);
+    // ✅ STT 시작: 현재 커서 위치를 "삽입 기준 위치"로 기록
+    startSTT() {
+      if (!this.textarea) return;
+      this.state.isRecording = true;
+
+      // 현재 커서 위치를 삽입 기준으로 고정(녹음 시작 순간)
+      const pos = this.textarea.selectionStart || 0;
+      this.state.insertionPos = clamp(pos, 0, (this.textarea.value || '').length);
+
+      // 최신 value를 lastValue로 갱신(옛 값 덮어쓰기 방지)
+      this.state.lastValue = this.textarea.value || '';
+      this.state.interim = '';
+
+      console.log('[InputCore] STT started at position:', this.state.insertionPos);
     }
 
-    /**
-     * STT interim 결과 적용
-     * - 실시간 표시만 (stable은 건드리지 않음)
-     */
-    applyInterim(transcript) {
-      if (!this.sttActive) return;
-      
-      // ✅ interim은 textarea를 절대 덮지 않음 (유실 방지)
-      this.interimText = transcript;
-      // preview는 stt-manager가 담당
-      console.log('[InputCore] Interim stored (not applied to textarea):', transcript.slice(0, 50));
+    // ✅ interim: textarea에 직접 반영하지 않고 저장만 (현재 방식 유지)
+    setInterim(text) {
+      if (!this.state.isRecording) return;
+      this.state.interim = text || '';
+      console.log('[InputCore] Interim stored (not applied to textarea):', this.state.interim);
     }
 
-    /**
-     * STT final 결과 적용
-     * - stable에 반영 (확정)
-     */
+    // ✅ final: "현재 textarea.value"에 삽입한다 (baseText 금지)
     applyFinal(transcript) {
-      if (!this.sttActive) return;
+      if (!this.textarea) return;
+      const t = (transcript || '').toString();
+      if (!t) return;
 
-      const trimmed = transcript.trim();
-      if (trimmed) {
-        this.lastStableText = this.merge(this.baseText, this.cursorPos, ' ' + trimmed);
-        this.textarea.value = this.lastStableText;
-        console.log('[InputCore] Final applied:', trimmed.slice(0, 50));
-        
-        // ✅ stable 변경 콜백 호출
-        if (typeof this.onStableChange === 'function') {
-          this.onStableChange(this.lastStableText);
-        }
-        
-        // appState 동기화 (레거시)
-        if (window.appState) {
-          window.appState.inputText = this.lastStableText;
-        }
-      }
-      
-      this.interimText = '';
-      
-      // STT가 계속 실행 중이면 baseText 업데이트 (연속 인식)
-      this.baseText = this.lastStableText;
-      this.cursorPos = this.lastStableText.length;
+      const current = this.textarea.value || '';
+      const pos = clamp(this.state.insertionPos, 0, current.length);
+
+      const before = current.slice(0, pos);
+      const after  = current.slice(pos);
+
+      // 최종 삽입 (덮어쓰기 금지)
+      const next = before + t + after;
+
+      this.textarea.value = next;
+
+      // 삽입 위치를 앞으로 이동 (다음 STT에도 안정)
+      this.state.insertionPos = pos + t.length;
+      this.state.lastValue = next;
+      this.state.interim = '';
+
+      // 커서를 삽입 직후로 이동
+      try {
+        this.textarea.selectionStart = this.textarea.selectionEnd = this.state.insertionPos;
+      } catch (_) {}
+
+      console.log('[InputCore] Final applied:', t);
     }
 
-    /**
-     * STT 종료
-     */
-    onSttStop() {
-      this.sttActive = false;
-      this.interimText = '';
-      // ✅ FIX: 녹음 후 타이핑/붙여넣기 내용 유실 방지 - textarea 현재 값 존중
-      // textarea에 사용자가 직접 입력했을 수 있으므로 덮어쓰지 않음
-      const currentValue = this.textarea.value;
-      if (currentValue !== this.lastStableText) {
-        console.log('[InputCore] User edited during STT, preserving user input');
-        this.lastStableText = currentValue;
-      }
-      console.log('[InputCore] STT stopped, final text:', this.lastStableText.length, 'chars');
-      
-      // appState 동기화
-      if (window.appState) {
-        window.appState.inputText = this.lastStableText;
-      }
+    stopSTT() {
+      this.state.isRecording = false;
+      this.state.interim = '';
+      console.log('[InputCore] STT stopped, final text:', (this.textarea.value || '').length, 'chars');
     }
 
-    /**
-     * 현재 확정된 텍스트 가져오기
-     */
     getText() {
-      return this.lastStableText;
+      return this.textarea ? (this.textarea.value || '') : '';
     }
 
-    /**
-     * 텍스트 설정 (외부에서 강제 설정)
-     */
-    setText(text) {
-      const v = (text == null) ? '' : String(text);
-      this.lastStableText = v;
-      this.textarea.value = v;
-      console.log('[InputCore] Text set externally:', v.length, 'chars');
-      
-      // ✅ stable 변경 콜백 호출
-      if (typeof this.onStableChange === 'function') {
-        this.onStableChange(this.lastStableText);
-      }
-      
-      // appState 동기화 (레거시)
-      if (window.appState) {
-        window.appState.inputText = v;
-      }
+    // ✅ 지우기/재시작을 위한 완전 리셋
+    reset() {
+      if (!this.textarea) return;
+      this.state.isRecording = false;
+      this.state.insertionPos = 0;
+      this.state.lastValue = this.textarea.value || '';
+      this.state.interim = '';
+      this.state.lastUserSelection = this.textarea.selectionStart || 0;
+      console.log('[InputCore] Reset complete');
     }
 
-    /**
-     * 텍스트 초기화
-     */
+    // ✅ Legacy 호환: clear() → reset() 위임
     clear() {
-      this.lastStableText = '';
-      this.baseText = '';
-      this.interimText = '';
-      this.cursorPos = 0;
       this.textarea.value = '';
-      console.log('[InputCore] Cleared');
-      
-      // ✅ stable 변경 콜백 호출
-      if (typeof this.onStableChange === 'function') {
-        this.onStableChange(this.lastStableText);
-      }
-      
-      // appState 동기화 (레거시)
-      if (window.appState) {
-        window.appState.inputText = '';
-      }
+      this.reset();
+      console.log('[InputCore] Clear (legacy) → reset()');
     }
 
-    /**
-     * 텍스트 병합
-     */
-    merge(base, pos, insert) {
-      const before = base.slice(0, pos);
-      const after = base.slice(pos);
-      return before + insert + after;
-    }
-
-    /**
-     * textarea 렌더링
-     */
-    render(base, pos, interim, commit) {
-      const merged = this.merge(base, pos, interim);
-      this.textarea.value = merged;
-      
-      // interim 상태에서는 커서를 끝으로 이동
-      if (!commit && interim) {
-        this.textarea.selectionStart = merged.length;
-        this.textarea.selectionEnd = merged.length;
-      }
+    destroy() {
+      this._disconnect();
     }
   }
 
-  // 전역에 노출
   window.InputCore = InputCore;
-  
   console.log('[INPUT-CORE] Loaded - window.InputCore available');
 })();

@@ -159,7 +159,7 @@
         this.recognition.maxAlternatives = 1;
 
         if (this.inputCore) {
-          this.inputCore.onSttStart();
+          this.inputCore.startSTT();
         }
         
         this._setPreview('');
@@ -180,7 +180,7 @@
           this._setPreview('');
           
           if (this.inputCore) {
-            this.inputCore.onSttStop();
+            this.inputCore.stopSTT();
           }
         };
 
@@ -190,7 +190,7 @@
           this._setPreview('');
           
           if (this.inputCore) {
-            this.inputCore.onSttStop();
+            this.inputCore.stopSTT();
           }
         };
 
@@ -244,10 +244,10 @@
       }
 
       // ✅ InputCore 있으면 그쪽으로, 없으면 textarea에 직접 삽입
-      if (this.inputCore && typeof this.inputCore.applyInterim === 'function') {
+      if (this.inputCore && typeof this.inputCore.setInterim === 'function') {
         // Interim 결과: textarea 덮지 않음, preview만 표시
         if (interimTranscript) {
-          this.inputCore.applyInterim(interimTranscript);
+          this.inputCore.setInterim(interimTranscript);
           this._setPreview(interimTranscript);
         }
 
