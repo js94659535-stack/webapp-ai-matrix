@@ -169,8 +169,11 @@
     // 엔진에 "타깃 범위"를 options로 넘겨서, 서버 프롬프트에서 의미단위로 맞추게 유도
     const options = {
       userId: getUserIdSafe(),
-      summaryLevel: level,         // brief/standard/detail
-      displayMode: display,        // summary/structure/mindmap
+      level,                       // ✅ Backend 인식용: brief/standard/detail
+      display,                     // ✅ Backend 인식용: summary/structure/mindmap
+      language: 'ko',              // ✅ 언어 명시
+      summaryLevel: level,         // brief/standard/detail (호환성)
+      displayMode: display,        // summary/structure/mindmap (호환성)
       viewType,                    // narrative/structured/mindmap
       targetKeepRatio: targets.keep,
       targetMinChars: targets.minChars,

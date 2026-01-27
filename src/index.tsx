@@ -334,6 +334,16 @@ app.post('/api/engine', async (c) => {
     if (kind === 'summary') {
       // ✅ summary 엔진: 기존 /api/matrix 로직 재사용
       const userId = options?.userId || c.req.header('cf-connecting-ip') || 'anonymous'
+      const level = options?.level || mode || 'standard' // level 우선, 없으면 mode, 최종 fallback 'standard'
+      const display = options?.display || viewType || 'narrative' // display 우선, 없으면 viewType
+      
+      console.log('[/api/engine] Summary request:', {
+        userId,
+        level,
+        display,
+        textLength: text.length
+      })
+      
       const req = new Request(new URL('/api/matrix', c.req.url).toString(), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -349,7 +359,9 @@ app.post('/api/engine', async (c) => {
           meta: {
             requestId,
             elapsedMs: Date.now() - startTime,
-            promptVersion: 'summary-engine-final-v1'
+            promptVersion: 'summary-engine-final-v1',
+            level,
+            display
           }
         }, matrixRes.status)
       }
@@ -362,7 +374,9 @@ app.post('/api/engine', async (c) => {
           elapsedMs: Date.now() - startTime,
           promptVersion: 'summary-engine-final-v1',
           cached: matrixData.cached,
-          mock: matrixData.mock
+          mock: matrixData.mock,
+          level,
+          display
         }
       })
     }
