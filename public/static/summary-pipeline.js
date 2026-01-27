@@ -23,6 +23,11 @@
 
     // 가벼운 해시(프론트 캐시 키용)
     function hashText(s){
+      // ✅ HOTFIX: undefined 방어
+      if (typeof s !== 'string') {
+        console.error('[hashText] Invalid input:', typeof s, s);
+        return '00000000';
+      }
       let h = 2166136261;
       for (let i=0;i<s.length;i++){
         h ^= s.charCodeAt(i);
@@ -142,6 +147,18 @@
     // ✅ 기존 API 호환
     return {
       async runSummaryOnce(text, level='standard', viewType='narrative', userId){
+        // ✅ HOTFIX: text가 없으면 InputCore/textarea에서 강제 획득
+        if (typeof text !== 'string' || !text) {
+          const fromCore = window.inputCore?.getText?.();
+          const fromTA = document.querySelector('textarea')?.value;
+          text = (fromCore || fromTA || '');
+          console.warn('[SummaryPipeline] text was undefined -> recovered:', text.length, 'chars');
+        }
+
+        if (!text || text.length < 5) {
+          return { ok:false, error:'NO_TEXT', message:'입력 텍스트가 없습니다.' };
+        }
+
         return generate({ text, level, viewType, userId });
       },
       requestOnTabChange,
