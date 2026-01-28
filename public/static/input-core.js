@@ -1,79 +1,170 @@
-/**********************************************************************
- * ✅ HOTFIX: InputCore must be a constructor (new InputCore(textarea))
- * 이유: STTManager가 new window.InputCore(...) 를 호출함
- **********************************************************************/
-(function(){
-  if (window.__INPUT_CORE_CTOR_FIX__) return;
-  window.__INPUT_CORE_CTOR_FIX__ = true;
+/* =========================================================
+   INPUT CORE V2: STT 커서 안전 시스템
+   목표: 커서 위치 추적 + 혼합 입력(타이핑/붙여넣기/음성) 유실 방지
+   - anchorPos: STT 삽입 기준 커서
+   - lastStableText: STT 시작 시점의 안정 텍스트 스냅샷
+   - interim: 실제 textarea 미반영(프리뷰 전용)
+   ========================================================= */
+(function () {
+  if (window.__INPUT_CORE_V2__) return;
+  window.__INPUT_CORE_V2__ = true;
 
   class InputCore {
-    constructor(textarea){
+    constructor(textarea, opts = {}) {
+      if (!textarea) throw new Error('[InputCore] textarea is required');
+
       this.textarea = textarea;
+      this.lastStableText = textarea.value || '';
+      this.anchorPos = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : this.lastStableText.length;
       this.isRecording = false;
-      this.anchorPos = 0;
-      this._lastValue = textarea?.value || '';
 
-      if (this.textarea) {
-        this.textarea.addEventListener('input', () => {
-          const curVal = this.textarea.value || '';
-          const delta = curVal.length - this._lastValue.length;
-          const cur = this.textarea.selectionStart ?? curVal.length;
+      // 옵션(필요하면 STTManager에서 주입)
+      this.onInterimPreview = typeof opts.onInterimPreview === 'function' ? opts.onInterimPreview : null;
 
-          if (this.isRecording && cur <= this.anchorPos + 2) {
-            this.anchorPos = Math.max(0, this.anchorPos + delta);
-          }
+      // IME 조합 입력 보호(한글 조합 중에는 anchor 갱신 지연)
+      this._isComposing = false;
 
-          this._lastValue = curVal;
-        });
-      }
-      console.log('[InputCore] Initialized');
+      // 내부 바인딩
+      this._bindEvents();
+
+      console.log('[InputCoreV2] ✅ Initialized');
     }
 
-    getText(){ return this.textarea?.value || ''; }
+    _bindEvents() {
+      // 타이핑/붙여넣기 등 텍스트 변경 감지
+      this.textarea.addEventListener('input', () => {
+        // STT 중에는 lastStableText를 바꾸지 않음(유실 방지 핵심)
+        if (this.isRecording) return;
+        if (this._isComposing) return;
 
-    clear(){
-      if (this.textarea) this.textarea.value = '';
-      this._lastValue = '';
-      this.anchorPos = 0;
-      this.isRecording = false;
-      console.log('[InputCore] Cleared');
+        this.lastStableText = this.textarea.value;
+        this.anchorPos = this._safeSelStart();
+      });
+
+      // 커서 이동/클릭/키업
+      const updateAnchor = () => {
+        if (this.isRecording) return;
+        this.anchorPos = this._safeSelStart();
+      };
+
+      this.textarea.addEventListener('click', updateAnchor);
+      this.textarea.addEventListener('keyup', updateAnchor);
+      this.textarea.addEventListener('focus', updateAnchor);
+      this.textarea.addEventListener('mouseup', updateAnchor);
+      this.textarea.addEventListener('touchend', updateAnchor);
+
+      // IME(한글) 조합 이벤트
+      this.textarea.addEventListener('compositionstart', () => {
+        this._isComposing = true;
+      });
+      this.textarea.addEventListener('compositionend', () => {
+        this._isComposing = false;
+        if (!this.isRecording) {
+          this.lastStableText = this.textarea.value;
+          this.anchorPos = this._safeSelStart();
+        }
+      });
     }
 
-    onSTTStart(){
-      if (!this.textarea) return;
+    _safeSelStart() {
+      const el = this.textarea;
+      try {
+        const n = el.selectionStart;
+        if (typeof n === 'number' && n >= 0) return n;
+      } catch (e) {}
+      return (el.value || '').length;
+    }
+
+    // STT 시작: 현재 커서 위치와 텍스트를 '고정 스냅샷'으로 저장
+    onSTTStart() {
       this.isRecording = true;
-      this.anchorPos = this.textarea.selectionStart ?? this.textarea.value.length;
-      this._lastValue = this.textarea.value || '';
-      console.log('[InputCore] STT start at', this.anchorPos);
+      this.anchorPos = this._safeSelStart();
+      this.lastStableText = this.textarea.value;
+      console.log('[InputCoreV2] STT started at cursor:', this.anchorPos);
     }
 
-    onSTTInterim(_t){
-      // interim은 textarea에 적용하지 않음
+    // STT 중간 결과: 실제 textarea에는 반영하지 않음(프리뷰 전용)
+    onSTTInterim(interimText) {
+      const t = (interimText || '').toString();
+      if (this.onInterimPreview) {
+        try { this.onInterimPreview(t); } catch (e) {}
+      }
+      if (t) {
+        console.log('[InputCoreV2] Interim:', t.substring(0, 20) + (t.length > 20 ? '...' : ''));
+      }
     }
 
-    onSTTFinal(finalText){
-      if (!this.textarea) return;
-      const insert = String(finalText ?? '');
-      if (!insert.trim()) return;
+    // STT 최종 결과: 스냅샷(lastStableText) + anchorPos 기준으로 삽입
+    onSTTFinal(finalText) {
+      const t = (finalText || '').toString();
+      if (!t.trim()) {
+        console.log('[InputCoreV2] Empty final text, skipping');
+        this.isRecording = false;
+        return;
+      }
 
-      const current = this.textarea.value || '';
-      const pos = Math.max(0, Math.min(this.anchorPos, current.length));
+      const base = this.lastStableText || '';
+      const pos = Math.max(0, Math.min(this.anchorPos || 0, base.length));
 
-      const merged = current.slice(0, pos) + insert + current.slice(pos);
-      this.textarea.value = merged;
+      const before = base.substring(0, pos);
+      const after = base.substring(pos);
+      const newText = before + t + after;
 
-      const newPos = pos + insert.length;
-      this.textarea.setSelectionRange(newPos, newPos);
+      this.textarea.value = newText;
+      this.lastStableText = newText;
 
-      this.anchorPos = newPos;
-      this._lastValue = merged;
-      console.log('[InputCore] STT final applied');
-    }
+      // 커서를 삽입된 텍스트 끝으로 이동
+      const newCursorPos = pos + t.length;
+      try {
+        this.textarea.setSelectionRange(newCursorPos, newCursorPos);
+      } catch (e) {}
+      this.anchorPos = newCursorPos;
 
-    onSTTStop(){
       this.isRecording = false;
+
+      console.log('[InputCoreV2] Final text inserted:', {
+        insertedLength: t.length,
+        newCursorPos
+      });
+
+      // 외부 로직(요약 버튼 활성화 등)이 input을 감지하도록 트리거
+      this.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    // STT 취소
+    onSTTCancel() {
+      this.isRecording = false;
+      console.log('[InputCoreV2] STT cancelled');
+    }
+
+    // 텍스트 가져오기
+    getText() {
+      return this.textarea.value;
+    }
+
+    // 외부에서 텍스트 세팅(붙여넣기 로더/불러오기 등)
+    setText(text) {
+      const t = (text || '').toString();
+      this.textarea.value = t;
+      this.lastStableText = t;
+      this.anchorPos = t.length;
+      try { this.textarea.setSelectionRange(this.anchorPos, this.anchorPos); } catch (e) {}
+      this.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+
+    // 완전 초기화(지우개 후)
+    clear() {
+      this.textarea.value = '';
+      this.lastStableText = '';
+      this.anchorPos = 0;
+      this.isRecording = false;
+      this._isComposing = false;
+      console.log('[InputCoreV2] Cleared all state');
+      this.textarea.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
 
-  window.InputCore = InputCore; // ✅ constructor로 노출
+  // 전역 노출
+  window.InputCore = InputCore;
+  console.log('[InputCoreV2] ✅ Loaded (constructor pattern)');
 })();

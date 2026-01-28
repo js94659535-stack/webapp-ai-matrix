@@ -1,326 +1,213 @@
 /* =========================================================
-   ONE-BLOCK PATCH: STT MANAGER v2
-   목표: Web Speech API 래핑 + InputCore 통합 + interim preview
+   STT MANAGER (Compat Patch)
+   - app.js 호환: window.sttManager.isSupported()
+   - 기존 모듈 유지: window.STTManager
+   - alias: window.sttManager = window.STTManager
    ========================================================= */
-(function() {
-  if (window.__STT_MANAGER__) return;
-  window.__STT_MANAGER__ = true;
+window.STTManager = (function () {
+  console.log('[STTManager] 로드 시작');
 
-  // ✅ textarea 자동 탐색 (앱 구조가 바뀌어도 살아남게)
-  function findBestTextarea() {
-    const candidates = [
-      '#input-text',
-      '#input-textarea',
-      '#text-input',
-      '#main-textarea',
-      'textarea[data-input="main"]',
-      'textarea'
-    ];
-    for (const sel of candidates) {
-      const el = document.querySelector(sel);
-      if (el && el.tagName === 'TEXTAREA') return el;
+  const config = {
+    lang: 'ko-KR',
+    continuous: true,
+    interimResults: true,
+    maxAlternatives: 1,
+    autoReconnectDelay: 1500,
+    duplicateWindowMs: 600,
+    mobilePrimeDelay: 800,
+  };
+
+  let recognition = null;
+  let isRunning = false;
+  let isManualStop = false;
+  let lastFinalText = '';
+  let lastFinalTime = 0;
+  let finalBuffer = [];
+  let interimBuffer = '';
+  let statusCallback = null;
+
+  let inputCore = null;
+
+  function isSupported() {
+    return !!(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  function isMobile() {
+    return /Mobi|Android/i.test(navigator.userAgent);
+  }
+
+  function updateStatus(msg, isError = false) {
+    console.log('[STTManager] 상태:', msg, isError ? '(에러)' : '');
+    if (statusCallback) statusCallback(msg, isError);
+  }
+
+  function autoConnectInputCore() {
+    // InputCore 이름 혼재 대비
+    if (!inputCore) {
+      inputCore = window.InputCore || window.inputCore || null;
+      if (inputCore) console.log('[STTManager] InputCore 연결됨');
     }
-    return null;
   }
 
-  // ✅ STT -> textarea 안전 삽입 (InputCore 없어도 동작)
-  function insertAtCursor(textarea, chunk) {
-    if (!textarea) return;
-    const start = textarea.selectionStart ?? textarea.value.length;
-    const end = textarea.selectionEnd ?? textarea.value.length;
-    const before = textarea.value.slice(0, start);
-    const after = textarea.value.slice(end);
-    textarea.value = before + chunk + after;
-    const next = start + chunk.length;
-    textarea.selectionStart = textarea.selectionEnd = next;
-    textarea.dispatchEvent(new Event('input', { bubbles: true }));
-  }
+  function init(onStatus) {
+    console.log('[STTManager] init() 호출');
 
-  /**
-   * STT preview 엘리먼트 확보
-   */
-  function ensurePreviewEl() {
-    let el = document.getElementById('stt-preview');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'stt-preview';
-      el.className = 'mt-2 text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded-lg p-2 hidden';
-      const textarea = document.getElementById('input-text');
-      if (textarea && textarea.parentElement) {
-        textarea.parentElement.appendChild(el);
+    statusCallback = onStatus || null;
+
+    if (!isSupported()) {
+      console.error('[STTManager] Web Speech API 미지원');
+      updateStatus('음성인식 미지원 브라우저', true);
+      return false;
+    }
+
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    recognition = new SR();
+    recognition.lang = config.lang;
+    recognition.continuous = config.continuous;
+    recognition.interimResults = config.interimResults;
+    recognition.maxAlternatives = config.maxAlternatives;
+
+    recognition.onstart = function () {
+      isRunning = true;
+      isManualStop = false;
+      finalBuffer = [];
+      interimBuffer = '';
+      updateStatus('음성인식 시작됨');
+    };
+
+    recognition.onend = function () {
+      isRunning = false;
+      if (!isManualStop) {
+        updateStatus('음성인식 중단, 재연결 중...');
+        setTimeout(() => {
+          if (!isManualStop) start();
+        }, config.autoReconnectDelay);
       } else {
-        document.body.appendChild(el);
+        updateStatus('음성인식 정지됨');
       }
-    }
-    return el;
-  }
+    };
 
-  /**
-   * STTManager 클래스
-   * - Web Speech API 래핑
-   * - InputCore와 통합
-   * - 상태 관리 (idle/recording/processing)
-   * - interim preview 지원 (textarea 덮지 않음)
-   */
-  class STTManager {
-    constructor() {
-      this.recognition = null;
-      this.inputCore = null;
-      this.state = 'idle'; // 'idle' | 'recording' | 'processing'
-      this.onStateChange = null; // 콜백
-      this.previewEl = null;
-      this._fallbackTextarea = null; // ✅ 폴백 textarea
-    }
+    recognition.onerror = function (event) {
+      console.error('[STTManager] onerror:', event && event.error);
+      let errMsg = '음성인식 오류';
+      const e = event && event.error;
+      if (e === 'no-speech') errMsg = '음성이 감지되지 않음';
+      else if (e === 'audio-capture') errMsg = '마이크 접근 실패';
+      else if (e === 'not-allowed') errMsg = '마이크 권한이 거부됨';
+      else if (e === 'network') errMsg = '네트워크 오류';
+      updateStatus(errMsg, true);
+      isRunning = false;
+    };
 
-    /**
-     * InputCore 연결
-     */
-    setInputCore(inputCore) {
-      this.inputCore = inputCore;
-      this.previewEl = ensurePreviewEl();
-      console.log('[STTManager] InputCore connected');
-    }
-
-    // ✅ 외부에서 연결
-    connectInputCore(inputCore) {
-      this.inputCore = inputCore || null;
-      console.log('[STTManager] InputCore connected:', !!this.inputCore);
-    }
-
-    // ✅ 자동 연결(자기복구): InputCore가 있으면 연결, 없으면 textarea 폴백
-    _ensureConnected() {
-      if (this.inputCore) return true;
-
-      // 1) 전역 inputCore 인스턴스가 있으면 연결
-      if (window.inputCore) {
-        this.connectInputCore(window.inputCore);
-        return true;
-      }
-
-      // 2) InputCore 클래스만 있으면 textarea 찾아서 인스턴스 생성 후 연결
-      if (window.InputCore) {
-        const ta = findBestTextarea();
-        if (ta) {
-          try {
-            window.inputCore = new window.InputCore(ta);
-            this.connectInputCore(window.inputCore);
-            return true;
-          } catch (e) {
-            console.warn('[STTManager] Failed to create InputCore, fallback to textarea insert', e);
-          }
-        }
-      }
-
-      // 3) 최후: textarea 직접 삽입 폴백
-      this._fallbackTextarea = this._fallbackTextarea || findBestTextarea();
-      return !!this._fallbackTextarea;
-    }
-
-    /**
-     * 지원 여부 확인
-     */
-    isSupported() {
-      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-      return !!SpeechRecognition;
-    }
-
-    /**
-     * 녹음 시작
-     */
-    start() {
-      if (!this.isSupported()) {
-        alert('음성 인식을 지원하지 않는 브라우저입니다.');
-        return false;
-      }
-
-      // ✅ FIX: 지우기 후 재시작 불가 - 상태 체크 완화
-      if (this.state === 'recording') {
-        console.warn('[STTManager] Already recording, stopping first');
-        this.stop();
-        // 짧은 딜레이 후 재시도
-        setTimeout(() => this.start(), 300);
-        return false;
-      }
-
-      if (this.state === 'processing') {
-        console.warn('[STTManager] Still processing, please wait');
-        return false;
-      }
-
-      // ✅ start 직전에 반드시 연결 보장
-      this._ensureConnected();
-
-      try {
-        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-        this.recognition = new SpeechRecognition();
-        this.recognition.lang = 'ko-KR';
-        this.recognition.continuous = true;
-        this.recognition.interimResults = true;
-        this.recognition.maxAlternatives = 1;
-
-        if (this.inputCore) {
-          this.inputCore.startSTT();
-        }
-        
-        this._setPreview('');
-
-        // 이벤트 핸들러
-        this.recognition.onstart = () => {
-          console.log('[STTManager] Recognition started');
-          this.setState('recording');
-        };
-
-        this.recognition.onresult = (event) => {
-          this.handleResult(event);
-        };
-
-        this.recognition.onerror = (event) => {
-          console.error('[STTManager] Recognition error:', event.error);
-          this.setState('idle');
-          this._setPreview('');
-          
-          if (this.inputCore) {
-            this.inputCore.stopSTT();
-          }
-        };
-
-        this.recognition.onend = () => {
-          console.log('[STTManager] Recognition ended');
-          this.setState('idle');
-          this._setPreview('');
-          
-          if (this.inputCore) {
-            this.inputCore.stopSTT();
-          }
-        };
-
-        this.recognition.start();
-        console.log('[STTManager] Start requested');
-        return true;
-      } catch (error) {
-        console.error('[STTManager] Start failed:', error);
-        this.setState('idle');
-        this._setPreview('');
-        return false;
-      }
-    }
-
-    /**
-     * 녹음 중지
-     */
-    stop() {
-      if (!this.recognition || this.state === 'idle') {
-        console.warn('[STTManager] Not recording');
-        return;
-      }
-
-      try {
-        this.recognition.stop();
-        this.recognition = null;
-        console.log('[STTManager] Stop requested');
-      } catch (error) {
-        console.error('[STTManager] Stop failed:', error);
-        this.setState('idle');
-        this._setPreview('');
-      }
-    }
-
-    /**
-     * 인식 결과 처리
-     */
-    handleResult(event) {
-      let interimTranscript = '';
-      let finalTranscript = '';
-
+    recognition.onresult = function (event) {
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const result = event.results[i];
-        const transcript = result[0].transcript;
+        const transcript = (result[0].transcript || '').trim();
 
         if (result.isFinal) {
-          finalTranscript += transcript;
+          const now = Date.now();
+          const isDup =
+            transcript === lastFinalText &&
+            now - lastFinalTime < config.duplicateWindowMs;
+
+          if (!isDup) {
+            finalBuffer.push(transcript);
+            lastFinalText = transcript;
+            lastFinalTime = now;
+
+            autoConnectInputCore();
+
+            if (inputCore && inputCore.insertTextAtAnchor) {
+              const anchor = inputCore.getAnchorPos && inputCore.getAnchorPos();
+              if (anchor !== null && anchor !== undefined) {
+                inputCore.insertTextAtAnchor(' ' + transcript);
+              } else if (inputCore.insertTextAtCursor) {
+                inputCore.insertTextAtCursor(' ' + transcript);
+              }
+            } else if (inputCore && inputCore.insertTextAtCursor) {
+              inputCore.insertTextAtCursor(' ' + transcript);
+            }
+          }
+
+          interimBuffer = '';
         } else {
-          interimTranscript += transcript;
+          interimBuffer = transcript;
         }
       }
+    };
 
-      // ✅ InputCore 있으면 그쪽으로, 없으면 textarea에 직접 삽입
-      if (this.inputCore && typeof this.inputCore.setInterim === 'function') {
-        // Interim 결과: textarea 덮지 않음, preview만 표시
-        if (interimTranscript) {
-          this.inputCore.setInterim(interimTranscript);
-          this._setPreview(interimTranscript);
-        }
+    console.log('[STTManager] init 완료');
+    return true;
+  }
 
-        // Final 결과: textarea에 확정 반영
-        if (finalTranscript) {
-          this.inputCore.applyFinal(finalTranscript);
-          this._setPreview('');
-        }
-      } else if (this.inputCore && typeof this.inputCore.insertTextAtCursor === 'function') {
-        // 어떤 버전은 insertTextAtCursor를 씀
-        if (interimTranscript) {
-          this._setPreview(interimTranscript);
-        }
-        if (finalTranscript) {
-          this.inputCore.insertTextAtCursor(finalTranscript);
-          this._setPreview('');
-        }
-      } else {
-        // 폴백: textarea 직접 삽입 (final만 넣는 게 안전)
-        if (interimTranscript) {
-          this._setPreview(interimTranscript);
-        }
-        if (finalTranscript) {
-          this._fallbackTextarea = this._fallbackTextarea || findBestTextarea();
-          insertAtCursor(this._fallbackTextarea, finalTranscript);
-          this._setPreview('');
-        }
-      }
+  function start() {
+    if (!recognition) {
+      updateStatus('음성인식 초기화 필요', true);
+      return;
+    }
+    if (isRunning) return;
+
+    autoConnectInputCore();
+
+    // 시작 시 커서 위치를 anchor로 고정
+    if (inputCore && inputCore.getTextarea && inputCore.setAnchorPos) {
+      const ta = inputCore.getTextarea();
+      if (ta) inputCore.setAnchorPos(ta.selectionStart || 0);
     }
 
-    /**
-     * Preview 엘리먼트 업데이트
-     */
-    _setPreview(text) {
-      if (!this.previewEl) this.previewEl = ensurePreviewEl();
-      
-      const t = (text || '').trim();
-      if (!t) {
-        this.previewEl.classList.add('hidden');
-        this.previewEl.textContent = '';
-        return;
-      }
-      
-      this.previewEl.textContent = `🎙️ ${t}`;
-      this.previewEl.classList.remove('hidden');
-    }
+    isManualStop = false;
 
-    /**
-     * 상태 변경
-     */
-    setState(newState) {
-      if (this.state === newState) return;
-      
-      const oldState = this.state;
-      this.state = newState;
-      
-      console.log('[STTManager] State changed:', oldState, '→', newState);
-      
-      if (this.onStateChange) {
-        this.onStateChange(newState, oldState);
+    const doStart = () => {
+      try {
+        recognition.start();
+      } catch (err) {
+        console.error('[STTManager] start 실패:', err);
+        updateStatus('음성인식 시작 실패', true);
       }
-    }
+    };
 
-    /**
-     * 현재 상태 가져오기
-     */
-    getState() {
-      return this.state;
+    if (isMobile()) setTimeout(doStart, config.mobilePrimeDelay);
+    else doStart();
+  }
+
+  function stop() {
+    if (!recognition || !isRunning) return;
+    isManualStop = true;
+    try {
+      recognition.stop();
+    } catch (err) {
+      console.error('[STTManager] stop 실패:', err);
     }
   }
 
-  // 전역 인스턴스 생성
-  window.sttManager = new STTManager();
-  
-  console.log('[STT-MANAGER] Loaded - window.sttManager available');
+  function toggle() {
+    if (isRunning) stop();
+    else start();
+  }
+
+  function getState() {
+    return {
+      isRunning,
+      finalBuffer: finalBuffer.slice(),
+      interimBuffer,
+    };
+  }
+
+  console.log('[STTManager] 모듈 로드 완료');
+
+  return {
+    // ✅ app.js가 찾는 함수
+    isSupported,
+
+    // 기존 API
+    init,
+    start,
+    stop,
+    toggle,
+    getState,
+  };
 })();
+
+// ✅ 핵심: app.js 호환 별칭
+window.sttManager = window.STTManager;
+console.log('[STTManager] ✅ alias set: window.sttManager -> window.STTManager');

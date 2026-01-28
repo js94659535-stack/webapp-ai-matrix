@@ -70,6 +70,9 @@
 
     applyActiveState();
 
+    // ✅ lastMatrix 재렌더
+    window.MS_rerenderFromLast && window.MS_rerenderFromLast();
+
     // navManager.render()만 (재호출 방지)
     if (window.navManager && typeof window.navManager.render === 'function') {
       window.navManager.render();
@@ -88,6 +91,9 @@
     if (typeof window.syncUI === 'function') window.syncUI();
 
     applyActiveState();
+
+    // ✅ lastMatrix 재렌더
+    window.MS_rerenderFromLast && window.MS_rerenderFromLast();
 
     if (window.navManager && typeof window.navManager.render === 'function') {
       window.navManager.render();

@@ -484,6 +484,45 @@ app.post('/api/matrix', async (c) => {
       })
     }
 
+    // ✅ [MOCK MODE 체크를 API KEY 체크보다 먼저]
+    if (isMockEnabled(c)) {
+      console.log('[MOCK MODE] Using mock data instead of Gemini API');
+      
+      // Mock 데이터 생성
+      const mockData = {
+        summary: {
+          simple: {
+            narrative: text.slice(0, 100) + '...',
+            structured: '- 핵심 요약\n- 주요 포인트',
+            mindmap: { title: '간단 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
+            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
+          },
+          standard: {
+            narrative: text.slice(0, 200) + '...',
+            structured: '- 핵심 요약\n- 주요 포인트\n- 근거',
+            mindmap: { title: '표준 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
+            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
+          },
+          detailed: {
+            narrative: text.slice(0, 300) + '...',
+            structured: '- 개념\n- 논리\n- 예시\n- 정리',
+            mindmap: { title: '상세 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
+            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
+          }
+        }
+      };
+      
+      const normalized = normalizeMatrix(mockData, text);
+      await setCache(db, cacheKey, effectiveUserId, normalized);
+      
+      return c.json({
+        ok: true,
+        cached: false,
+        mock: true,
+        data: normalized
+      });
+    }
+
     const apiKey = c.env.GEMINI_API_KEY
     if (!apiKey) {
       return c.json({
@@ -625,46 +664,6 @@ JSON:
     const viewType = (c.req.query('viewType') || 'narrative') as string;
     
     const prompt = buildSummaryPrompt({ text, level, viewType });
-    
-    // ✅ [MOCK MODE] Gemini API 할당량 소진 시 Mock 데이터 사용
-    // 런타임 환경변수로 제어: USE_MOCK=true/false
-    if (isMockEnabled(c)) {
-      console.log('[MOCK MODE] Using mock data instead of Gemini API');
-      
-      // ✅ PATCH A: Mock 데이터도 3-level × 4-mode 스키마로 통일
-      const mockData = {
-        summary: {
-          simple: {
-            narrative: text.slice(0, 100) + '...',
-            structured: '- 핵심 요약\n- 주요 포인트',
-            mindmap: { title: '간단 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
-            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
-          },
-          standard: {
-            narrative: text.slice(0, 200) + '...',
-            structured: '- 핵심 요약\n- 주요 포인트\n- 근거',
-            mindmap: { title: '표준 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
-            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
-          },
-          detailed: {
-            narrative: text.slice(0, 300) + '...',
-            structured: '- 개념\n- 논리\n- 예시\n- 정리',
-            mindmap: { title: '상세 마인드맵', nodes: [{ id: 'n1', label: '핵심' }], edges: [] },
-            selfTest: { passScore: 80, questions: [{ q: '질문1?', a: '답1' }] }
-          }
-        }
-      };
-      
-      const normalized = normalizeMatrix(mockData, text);
-      await setCache(db, cacheKey, effectiveUserId, normalized);
-      
-      return c.json({
-        ok: true,
-        cached: false,
-        mock: true,
-        data: normalized
-      });
-    }
 
     // 프롬프트: 50/60/70% ±2% 범위 + 문맥 우선
     const SYSTEM_PROMPT = `너는 "학습용 요약 엔진"이다. 아래 원문을 요약하되, "내용 맥락 우선"으로 자연스럽게 끊어서 요약하라.
@@ -1223,7 +1222,43 @@ app.get('/', (c) => {
 
         <!-- View Container -->
         <div id="view-container" class="container mx-auto p-6">
-            <!-- Views will be rendered here -->
+            <!-- Home View -->
+            <div id="home-view" class="max-w-4xl mx-auto">
+                <div class="bg-white rounded-lg shadow-lg p-6 mb-6">
+                    <h2 class="text-2xl font-bold mb-4 text-gray-800">
+                        <i class="fas fa-comment-dots"></i> 텍스트 입력
+                    </h2>
+                    <textarea 
+                        id="user-input" 
+                        class="w-full h-40 p-4 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none"
+                        placeholder="분석할 텍스트를 입력하세요 (최소 10자)..."></textarea>
+                    
+                    <div class="flex gap-3 mt-4">
+                        <button 
+                            id="analyze-btn" 
+                            class="flex-1 px-6 py-3 bg-blue-600 text-white font-semibold rounded-lg hover:bg-blue-700 transition-colors">
+                            <i class="fas fa-brain"></i> 분석 시작
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Processing View -->
+            <div id="processing-view" class="hidden max-w-4xl mx-auto">
+                <div class="bg-white rounded-lg shadow-lg p-8 text-center">
+                    <div class="animate-spin rounded-full h-16 w-16 border-b-4 border-blue-600 mx-auto mb-4"></div>
+                    <p id="processing-status-text" class="text-xl text-gray-700">분석 중입니다...</p>
+                </div>
+            </div>
+
+            <!-- Result View -->
+            <div id="result-view" class="hidden max-w-6xl mx-auto">
+                <div class="bg-white rounded-lg shadow-lg p-6">
+                    <div id="result-content">
+                        <!-- Result will be rendered here by result-content-v2.js -->
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- ✅ SAFE BOOTSTRAP: 가장 먼저 로드 (init 실패 시에도 버튼 동작 보장) -->
@@ -1240,6 +1275,12 @@ app.get('/', (c) => {
         
         <!-- ✅ RESULT UI SYSTEM: result-content가 의존 -->
         <script src="/static/result-ui.js"></script>
+        
+        <!-- ✅ USER ID SAFE: app.js가 getUserIdSafe() 사용 -->
+        <script src="/static/userid-safe.js"></script>
+        
+        <!-- ✅ STT MANAGER COMPAT: app.js가 sttManager.isSupported() 호출 -->
+        <script src="/static/stt-manager-compat.js"></script>
         
         <!-- ✅ BOOTSTRAP SAFE ORDER: app.js 먼저, PATCH는 나중에 -->
         <script src="/static/app.js"></script>
